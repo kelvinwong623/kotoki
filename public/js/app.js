@@ -1,6 +1,8 @@
 import { TRACK1_LESSONS } from "./data/curriculum-track1.js";
 import { TRACK2_LESSONS } from "./data/curriculum-track2.js";
+import { SCRIPT_COURSES } from "./data/script-courses.js";
 import { getState, subscribe, updateSettings } from "./state.js";
+import { startAutoSync } from "./cloud-sync.js";
 import { renderRoadmap } from "./views/roadmap.js";
 import { renderReader } from "./views/reader.js";
 import { renderFlashcards } from "./views/flashcards.js";
@@ -16,7 +18,7 @@ const ROUTE_CONFIG = {
   drills: { title: "Drills", render: renderDrills },
   writing: { title: "Writing Pad", render: renderWriting },
   chat: { title: "Sensei Bot", render: renderChat },
-  custom: { title: "My Deck & App", render: renderCustom },
+  custom: { title: "Profile & Deck", render: renderCustom },
 };
 
 const VALID_ROUTES = Object.keys(ROUTE_CONFIG);
@@ -191,6 +193,7 @@ function buildCtx() {
     state: currentState,
     allLessons,
     allVocab,
+    scriptCourses: SCRIPT_COURSES,
     route: currentRoute,
     activeLessonId,
     setActiveLessonId: (id) => {
@@ -258,7 +261,21 @@ function initApp() {
   currentRoute = parseRouteFromHash();
   syncHeaderUI(currentState);
 
-  const { toggleFurigana, toggleRomaji, toggleTheme, navButtons } = getDomRefs();
+  const { toggleFurigana, toggleRomaji, toggleTheme, statStreak, statXp, navButtons } = getDomRefs();
+
+  [statStreak, statXp].forEach((badge) => {
+    if (!badge) return;
+    badge.setAttribute("role", "button");
+    badge.setAttribute("tabindex", "0");
+    badge.setAttribute("title", "Open Profile & Progress");
+    badge.addEventListener("click", () => navigate("custom"));
+    badge.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        navigate("custom");
+      }
+    });
+  });
 
   toggleFurigana?.addEventListener("click", () => {
     const curr = currentState.settings?.showFurigana !== false;
@@ -325,6 +342,21 @@ function initApp() {
 
   renderActiveView();
   registerServiceWorker();
+
+  let lastSyncKey = "";
+  startAutoSync((status) => {
+    currentState = getState();
+    syncHeaderUI(currentState);
+    const nextKey = `${status?.mode || ""}|${status?.connected ? 1 : 0}|${status?.lastSyncedAt || ""}|${status?.lanAvailable ? 1 : 0}`;
+    const changed = nextKey !== lastSyncKey;
+    lastSyncKey = nextKey;
+    if (changed && currentRoute === "custom") {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag !== "INPUT" && activeTag !== "TEXTAREA") {
+        renderActiveView();
+      }
+    }
+  });
 }
 
 if (document.readyState === "loading") {

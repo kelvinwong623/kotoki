@@ -1,4 +1,4 @@
-const CACHE_NAME = "kotopad-v2";
+const CACHE_NAME = "kotopad-v3";
 
 const PRECACHE_ASSETS = [
   "/",
@@ -10,11 +10,14 @@ const PRECACHE_ASSETS = [
   "/icons/icon-512.png",
   "/js/app.js",
   "/js/state.js",
+  "/js/cloud-sync.js",
   "/js/audio.js",
   "/js/conjugator.js",
   "/js/data/curriculum-track1.js",
   "/js/data/curriculum-track2.js",
   "/js/data/kana-kanji.js",
+  "/js/data/script-courses.js",
+  "/js/data/natural-japanese.js",
   "/js/data/readings.js",
   "/js/data/roleplay.js",
   "/js/views/roadmap.js",
@@ -115,6 +118,7 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/api/")) return;
 
   const isCodeOrDoc =
     request.mode === "navigate" ||

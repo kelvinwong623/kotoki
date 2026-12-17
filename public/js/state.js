@@ -1,6 +1,7 @@
 const STORAGE_KEY = "kotopad_state_v1";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
+const VALID_SYNC_MODES = new Set(["local", "firebase", "lan"]);
 
 function getLocalDateStr(date = new Date()) {
   const year = date.getFullYear();
@@ -24,11 +25,28 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function toNonNegativeNumber(value, fallback = 0) {
+  if (typeof value === "boolean" || value === null || value === undefined || value === "") {
+    return fallback;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
+
 function cloneData(value) {
   if (typeof structuredClone === "function") {
     return structuredClone(value);
   }
   return JSON.parse(JSON.stringify(value));
+}
+
+function createDefaultFirebaseConfig() {
+  return {
+    apiKey: "",
+    authDomain: "",
+    projectId: "",
+    appId: "",
+  };
 }
 
 function createDefaultSettings() {
@@ -40,6 +58,7 @@ function createDefaultSettings() {
     apiProvider: "gemini",
     apiKey: "",
     apiModel: "gemini-2.5-flash",
+    firebaseConfig: createDefaultFirebaseConfig(),
   };
 }
 
@@ -54,6 +73,18 @@ function createDefaultStats() {
   };
 }
 
+function createDefaultProfile() {
+  return {
+    displayName: "",
+    email: "",
+    photoURL: "",
+    uid: "",
+    syncMode: "local",
+    updatedAt: 0,
+    lastSyncedAt: null,
+  };
+}
+
 function createDefaultState() {
   return {
     settings: createDefaultSettings(),
@@ -62,6 +93,34 @@ function createDefaultState() {
     srs: {},
     customCards: [],
     lessonNotes: {},
+    profile: createDefaultProfile(),
+  };
+}
+
+function normalizeFirebaseConfig(rawConfig) {
+  const defaults = createDefaultFirebaseConfig();
+  if (!isPlainObject(rawConfig)) return defaults;
+  return {
+    apiKey: typeof rawConfig.apiKey === "string" ? rawConfig.apiKey.trim() : "",
+    authDomain: typeof rawConfig.authDomain === "string" ? rawConfig.authDomain.trim() : "",
+    projectId: typeof rawConfig.projectId === "string" ? rawConfig.projectId.trim() : "",
+    appId: typeof rawConfig.appId === "string" ? rawConfig.appId.trim() : "",
+  };
+}
+
+function normalizeProfile(rawProfile) {
+  const defaults = createDefaultProfile();
+  if (!isPlainObject(rawProfile)) return defaults;
+  const syncModeRaw = typeof rawProfile.syncMode === "string" ? rawProfile.syncMode.trim() : "local";
+  const lastSyncedNum = toNonNegativeNumber(rawProfile.lastSyncedAt, 0);
+  return {
+    displayName: typeof rawProfile.displayName === "string" ? rawProfile.displayName : "",
+    email: typeof rawProfile.email === "string" ? rawProfile.email : "",
+    photoURL: typeof rawProfile.photoURL === "string" ? rawProfile.photoURL : "",
+    uid: typeof rawProfile.uid === "string" ? rawProfile.uid : "",
+    syncMode: VALID_SYNC_MODES.has(syncModeRaw) ? syncModeRaw : "local",
+    updatedAt: toNonNegativeNumber(rawProfile.updatedAt, 0),
+    lastSyncedAt: lastSyncedNum > 0 ? lastSyncedNum : null,
   };
 }
 
@@ -86,17 +145,21 @@ function normalizeState(raw) {
   const defaults = createDefaultState();
   if (!isPlainObject(raw)) return defaults;
 
+  const rawSettings = isPlainObject(raw.settings) ? raw.settings : {};
   const settings = {
     ...defaults.settings,
-    ...(isPlainObject(raw.settings) ? raw.settings : {}),
+    ...rawSettings,
   };
   settings.showFurigana = Boolean(settings.showFurigana);
   settings.showRomaji = Boolean(settings.showRomaji);
   settings.autoSpeak = Boolean(settings.autoSpeak);
   settings.theme = settings.theme === "dark" ? "dark" : "light";
-  settings.apiProvider = typeof settings.apiProvider === "string" && settings.apiProvider ? settings.apiProvider : "gemini";
+  settings.apiProvider =
+    typeof settings.apiProvider === "string" && settings.apiProvider ? settings.apiProvider : "gemini";
   settings.apiKey = typeof settings.apiKey === "string" ? settings.apiKey : "";
-  settings.apiModel = typeof settings.apiModel === "string" && settings.apiModel ? settings.apiModel : "gemini-2.5-flash";
+  settings.apiModel =
+    typeof settings.apiModel === "string" && settings.apiModel ? settings.apiModel : "gemini-2.5-flash";
+  settings.firebaseConfig = normalizeFirebaseConfig(rawSettings.firebaseConfig);
 
   const rawStats = isPlainObject(raw.stats) ? raw.stats : {};
   const stats = {
@@ -152,6 +215,8 @@ function normalizeState(raw) {
     }
   }
 
+  const profile = normalizeProfile(raw.profile);
+
   return {
     settings,
     stats,
@@ -159,6 +224,7 @@ function normalizeState(raw) {
     srs,
     customCards,
     lessonNotes,
+    profile,
   };
 }
 
@@ -199,7 +265,13 @@ function notify() {
   }
 }
 
-function persistAndNotify() {
+function persistAndNotify({ bumpUpdatedAt = true } = {}) {
+  if (!isPlainObject(state.profile)) {
+    state.profile = createDefaultProfile();
+  }
+  if (bumpUpdatedAt) {
+    state.profile.updatedAt = Date.now();
+  }
   writeToStorage(state);
   notify();
 }
@@ -237,15 +309,360 @@ export function subscribe(fn) {
 
 export function updateSettings(patch) {
   if (!isPlainObject(patch)) return cloneData(state.settings);
+  const nextSettings = {
+    ...state.settings,
+    ...patch,
+  };
+  if (isPlainObject(patch.firebaseConfig)) {
+    nextSettings.firebaseConfig = {
+      ...normalizeFirebaseConfig(state.settings.firebaseConfig),
+      ...patch.firebaseConfig,
+    };
+  }
   state = normalizeState({
     ...state,
-    settings: {
-      ...state.settings,
-      ...patch,
-    },
+    settings: nextSettings,
   });
   persistAndNotify();
   return cloneData(state.settings);
+}
+
+export function updateProfile(patch, { bumpUpdatedAt = true } = {}) {
+  if (!isPlainObject(patch)) return cloneData(state.profile);
+  const hasExplicitUpdatedAt =
+    typeof patch.updatedAt === "number" && Number.isFinite(patch.updatedAt) && patch.updatedAt >= 0;
+  state = normalizeState({
+    ...state,
+    profile: {
+      ...state.profile,
+      ...patch,
+    },
+  });
+  persistAndNotify({ bumpUpdatedAt: bumpUpdatedAt && !hasExplicitUpdatedAt });
+  return cloneData(state.profile);
+}
+
+function pickLatestDateStr(localDateStr, remoteDateStr) {
+  const localIdx = parseDateDayIndex(localDateStr);
+  const remoteIdx = parseDateDayIndex(remoteDateStr);
+  if (localIdx !== null && remoteIdx !== null) {
+    return remoteIdx > localIdx ? remoteDateStr : localDateStr;
+  }
+  if (remoteIdx !== null) return remoteDateStr;
+  if (localIdx !== null) return localDateStr;
+  return getLocalDateStr();
+}
+
+export function mergeRemoteState(remoteState) {
+  if (!isPlainObject(remoteState)) {
+    return getState();
+  }
+
+  const local = normalizeState(state);
+  const remote = normalizeState(remoteState);
+  const localUpdatedAt = local.profile.updatedAt || 0;
+  const remoteUpdatedAt = remote.profile.updatedAt || 0;
+
+  const rawRemoteDate = isPlainObject(remoteState.stats) ? remoteState.stats.lastStudyDate : null;
+  const mergedStats = {
+    xp: Math.max(local.stats.xp, remote.stats.xp),
+    streak: Math.max(local.stats.streak, remote.stats.streak),
+    lastStudyDate: pickLatestDateStr(local.stats.lastStudyDate, rawRemoteDate),
+    bestSpeedScore: Math.max(local.stats.bestSpeedScore, remote.stats.bestSpeedScore),
+    quizzesCompleted: Math.max(local.stats.quizzesCompleted, remote.stats.quizzesCompleted),
+    reviewsCompleted: Math.max(local.stats.reviewsCompleted, remote.stats.reviewsCompleted),
+  };
+
+  const mergedLessons = {};
+  const lessonIds = new Set([...Object.keys(local.lessons), ...Object.keys(remote.lessons)]);
+  for (const id of lessonIds) {
+    const lEntry = local.lessons[id];
+    const rEntry = remote.lessons[id];
+    const lScore = typeof lEntry?.quizBestScore === "number" && Number.isFinite(lEntry.quizBestScore)
+      ? lEntry.quizBestScore
+      : null;
+    const rScore = typeof rEntry?.quizBestScore === "number" && Number.isFinite(rEntry.quizBestScore)
+      ? rEntry.quizBestScore
+      : null;
+    let quizBestScore = null;
+    if (lScore !== null && rScore !== null) {
+      quizBestScore = Math.max(lScore, rScore);
+    } else if (lScore !== null) {
+      quizBestScore = lScore;
+    } else if (rScore !== null) {
+      quizBestScore = rScore;
+    }
+    mergedLessons[id] = {
+      grammarRead: Boolean(lEntry?.grammarRead) || Boolean(rEntry?.grammarRead),
+      quizBestScore,
+      completed: Boolean(lEntry?.completed) || Boolean(rEntry?.completed),
+    };
+  }
+
+  const mergedSrs = {};
+  const srsIds = new Set([...Object.keys(local.srs), ...Object.keys(remote.srs)]);
+  for (const cardId of srsIds) {
+    const lCard = local.srs[cardId];
+    const rCard = remote.srs[cardId];
+    if (!lCard) {
+      mergedSrs[cardId] = cloneData(rCard);
+    } else if (!rCard) {
+      mergedSrs[cardId] = cloneData(lCard);
+    } else {
+      const lReviewed = Number(lCard.lastReviewed) || 0;
+      const rReviewed = Number(rCard.lastReviewed) || 0;
+      if (rReviewed > lReviewed) {
+        mergedSrs[cardId] = cloneData(rCard);
+      } else if (lReviewed > rReviewed) {
+        mergedSrs[cardId] = cloneData(lCard);
+      } else {
+        const lReps = Number(lCard.reps) || 0;
+        const rReps = Number(rCard.reps) || 0;
+        mergedSrs[cardId] = cloneData(rReps > lReps ? rCard : lCard);
+      }
+    }
+  }
+
+  const cardsById = new Map();
+  const cardOrder = [];
+  for (const card of local.customCards) {
+    if (!cardsById.has(card.id)) {
+      cardOrder.push(card.id);
+    }
+    cardsById.set(card.id, cloneData(card));
+  }
+  for (const card of remote.customCards) {
+    if (!cardsById.has(card.id)) {
+      cardOrder.push(card.id);
+      cardsById.set(card.id, cloneData(card));
+      continue;
+    }
+    const existing = cardsById.get(card.id);
+    const localTs = Number(existing?.createdAt) || 0;
+    const remoteTs = Number(card?.createdAt) || 0;
+    if (remoteTs > localTs || (remoteTs === localTs && remoteUpdatedAt > localUpdatedAt)) {
+      cardsById.set(card.id, cloneData(card));
+    }
+  }
+  const mergedCustomCards = cardOrder.map((id) => cardsById.get(id)).filter(Boolean);
+
+  const mergedNotes = {};
+  const noteIds = new Set([...Object.keys(local.lessonNotes), ...Object.keys(remote.lessonNotes)]);
+  for (const lessonId of noteIds) {
+    const lNote = typeof local.lessonNotes[lessonId] === "string" ? local.lessonNotes[lessonId] : "";
+    const rNote = typeof remote.lessonNotes[lessonId] === "string" ? remote.lessonNotes[lessonId] : "";
+    const hasLocal = lNote.trim().length > 0;
+    const hasRemote = rNote.trim().length > 0;
+    if (!hasLocal && !hasRemote) continue;
+    if (!hasLocal && hasRemote) {
+      mergedNotes[lessonId] = rNote;
+    } else if (hasLocal && !hasRemote) {
+      mergedNotes[lessonId] = lNote;
+    } else {
+      mergedNotes[lessonId] = remoteUpdatedAt > localUpdatedAt ? rNote : lNote;
+    }
+  }
+
+  const localFb = normalizeFirebaseConfig(local.settings.firebaseConfig);
+  const remoteFb = normalizeFirebaseConfig(remote.settings.firebaseConfig);
+  const mergedFirebaseConfig = {
+    apiKey: localFb.apiKey || remoteFb.apiKey || "",
+    authDomain: localFb.authDomain || remoteFb.authDomain || "",
+    projectId: localFb.projectId || remoteFb.projectId || "",
+    appId: localFb.appId || remoteFb.appId || "",
+  };
+
+  const mergedSettings = {
+    ...local.settings,
+    firebaseConfig: mergedFirebaseConfig,
+  };
+
+  const mergedProfile = {
+    displayName: local.profile.displayName || remote.profile.displayName || "",
+    email: local.profile.email || remote.profile.email || "",
+    photoURL: local.profile.photoURL || remote.profile.photoURL || "",
+    uid: local.profile.uid || remote.profile.uid || "",
+    syncMode: local.profile.syncMode,
+    updatedAt: Math.max(localUpdatedAt, remoteUpdatedAt),
+    lastSyncedAt: Date.now(),
+  };
+
+  state = normalizeState({
+    settings: mergedSettings,
+    stats: mergedStats,
+    lessons: mergedLessons,
+    srs: mergedSrs,
+    customCards: mergedCustomCards,
+    lessonNotes: mergedNotes,
+    profile: mergedProfile,
+  });
+
+  persistAndNotify({ bumpUpdatedAt: false });
+  return getState();
+}
+
+function detectScriptCategory(item, fallbackKey = "") {
+  const candidates = [item?.script, item?.category, item?.type, item?.course, item?.id, fallbackKey];
+  for (const val of candidates) {
+    if (typeof val !== "string") continue;
+    const lower = val.toLowerCase();
+    if (lower.includes("hiragana")) return "hiragana";
+    if (lower.includes("katakana")) return "katakana";
+    if (lower.includes("kanji")) return "kanji";
+  }
+  return null;
+}
+
+function extractNestedScriptItems(entry) {
+  if (!isPlainObject(entry)) return [];
+  for (const key of ["subLessons", "lessons", "units", "modules", "items"]) {
+    if (Array.isArray(entry[key])) {
+      return entry[key];
+    }
+  }
+  return [];
+}
+
+function isEntryCompleted(lessonMap, id, subItems = null) {
+  if (id !== undefined && id !== null && Boolean(lessonMap[String(id)]?.completed)) {
+    return true;
+  }
+  if (Array.isArray(subItems) && subItems.length > 0) {
+    return subItems.every((sub) => {
+      const subId = isPlainObject(sub) ? sub.id ?? sub.lessonId : sub;
+      return subId !== undefined && subId !== null && Boolean(lessonMap[String(subId)]?.completed);
+    });
+  }
+  return false;
+}
+
+function computeLearnerRank(xp, completedCount) {
+  const score = Math.max(0, Number(xp) || 0) + Math.max(0, Number(completedCount) || 0) * 25;
+  if (score >= 700) return "Fluent Seeker (達人への道)";
+  if (score >= 300) return "Conversationalist (中級準備)";
+  if (score >= 100) return "Explorer (初級 II)";
+  return "Beginner (初級 I)";
+}
+
+export function getProfileSummary(allLessons = [], scriptCourses = []) {
+  const snapshot = state;
+  const lessonMap = snapshot.lessons || {};
+  const lessonsList = Array.isArray(allLessons) ? allLessons : [];
+
+  let track1Total = 0;
+  let track1Completed = 0;
+  let track2Total = 0;
+  let track2Completed = 0;
+  let lessonSubTotal = 0;
+  let lessonSubDone = 0;
+  let hasExplicitSubLessons = false;
+
+  for (const lesson of lessonsList) {
+    if (!isPlainObject(lesson)) continue;
+    const track = lesson.track === 1 || lesson.track === 2 ? lesson.track : Number(lesson.id) >= 13 ? 2 : 1;
+    const subLessons = Array.isArray(lesson.subLessons) ? lesson.subLessons : [];
+    const done = isEntryCompleted(lessonMap, lesson.id, subLessons);
+
+    if (track === 2) {
+      track2Total += 1;
+      if (done) track2Completed += 1;
+    } else {
+      track1Total += 1;
+      if (done) track1Completed += 1;
+    }
+
+    if (subLessons.length > 0) {
+      hasExplicitSubLessons = true;
+      for (const sub of subLessons) {
+        const subId = isPlainObject(sub) ? sub.id ?? sub.lessonId : sub;
+        lessonSubTotal += 1;
+        if (subId !== undefined && subId !== null && Boolean(lessonMap[String(subId)]?.completed)) {
+          lessonSubDone += 1;
+        }
+      }
+    }
+  }
+
+  const grammarTotal = lessonsList.length;
+  const grammarCompleted = track1Completed + track2Completed;
+
+  const scripts = {
+    hiragana: { done: 0, total: 0 },
+    katakana: { done: 0, total: 0 },
+    kanji: { done: 0, total: 0 },
+  };
+
+  const countScriptEntry = (entry, fallbackCategory = "") => {
+    if (Array.isArray(entry)) {
+      for (const item of entry) countScriptEntry(item, fallbackCategory);
+      return;
+    }
+    if (!isPlainObject(entry)) return;
+
+    const nested = extractNestedScriptItems(entry);
+    const category = detectScriptCategory(entry, fallbackCategory);
+    if (nested.length > 0) {
+      for (const child of nested) {
+        const childCat = detectScriptCategory(child, category || fallbackCategory);
+        if (childCat && scripts[childCat]) {
+          scripts[childCat].total += 1;
+          const childId = isPlainObject(child) ? child.id ?? child.lessonId : child;
+          if (isEntryCompleted(lessonMap, childId, extractNestedScriptItems(child))) {
+            scripts[childCat].done += 1;
+          }
+        }
+      }
+      return;
+    }
+
+    if (category && scripts[category]) {
+      scripts[category].total += 1;
+      const entryId = entry.id ?? entry.lessonId;
+      if (isEntryCompleted(lessonMap, entryId)) {
+        scripts[category].done += 1;
+      }
+    }
+  };
+
+  if (Array.isArray(scriptCourses)) {
+    for (const course of scriptCourses) {
+      countScriptEntry(course);
+    }
+  } else if (isPlainObject(scriptCourses)) {
+    for (const [key, value] of Object.entries(scriptCourses)) {
+      countScriptEntry(value, key);
+    }
+  }
+
+  const scriptsTotal = scripts.hiragana.total + scripts.katakana.total + scripts.kanji.total;
+  const scriptsDone = scripts.hiragana.done + scripts.katakana.done + scripts.kanji.done;
+
+  const totalSubLessons = (hasExplicitSubLessons ? lessonSubTotal : grammarTotal) + scriptsTotal;
+  const totalSubLessonsDone = (hasExplicitSubLessons ? lessonSubDone : grammarCompleted) + scriptsDone;
+
+  const xp = Math.max(0, Number(snapshot.stats?.xp) || 0);
+  const streak = Math.max(1, Number(snapshot.stats?.streak) || 1);
+  const quizzesCompleted = Math.max(0, Number(snapshot.stats?.quizzesCompleted) || 0);
+  const reviewsCompleted = Math.max(0, Number(snapshot.stats?.reviewsCompleted) || 0);
+
+  return {
+    rank: computeLearnerRank(xp, totalSubLessonsDone),
+    xp,
+    streak,
+    quizzesCompleted,
+    reviewsCompleted,
+    grammarCompleted,
+    grammarTotal,
+    track1Completed,
+    track1Total,
+    track2Completed,
+    track2Total,
+    scripts,
+    totalSubLessonsDone,
+    totalSubLessons,
+    srsStarted: Object.keys(snapshot.srs || {}).length,
+    customCardsCount: Array.isArray(snapshot.customCards) ? snapshot.customCards.length : 0,
+  };
 }
 
 export function addXP(amount, reason = "") {
@@ -521,14 +938,14 @@ export function importAllData(jsonString) {
   if (!isPlainObject(parsed)) {
     throw new Error("Invalid KotoPad backup: root value must be an object.");
   }
-  const knownKeys = ["settings", "stats", "lessons", "srs", "customCards", "lessonNotes"];
+  const knownKeys = ["settings", "stats", "lessons", "srs", "customCards", "lessonNotes", "profile"];
   if (!knownKeys.some((k) => Object.prototype.hasOwnProperty.call(parsed, k))) {
     throw new Error("Invalid KotoPad backup: missing expected state keys.");
   }
   if (parsed.customCards !== undefined && !Array.isArray(parsed.customCards)) {
     throw new Error("Invalid KotoPad backup: customCards must be an array.");
   }
-  for (const objKey of ["settings", "stats", "lessons", "srs", "lessonNotes"]) {
+  for (const objKey of ["settings", "stats", "lessons", "srs", "lessonNotes", "profile"]) {
     if (parsed[objKey] !== undefined && !isPlainObject(parsed[objKey])) {
       throw new Error(`Invalid KotoPad backup: ${objKey} must be an object.`);
     }
@@ -541,14 +958,15 @@ export function importAllData(jsonString) {
 
 export function resetProgress({ keepCustomCards = true, keepSettings = true } = {}) {
   const defaults = createDefaultState();
-  state = {
+  state = normalizeState({
     settings: keepSettings ? cloneData(state.settings) : defaults.settings,
     stats: defaults.stats,
     lessons: {},
     srs: {},
     customCards: keepCustomCards ? cloneData(state.customCards) : [],
     lessonNotes: {},
-  };
+    profile: cloneData(state.profile),
+  });
   persistAndNotify();
   return getState();
 }
