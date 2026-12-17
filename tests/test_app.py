@@ -407,6 +407,8 @@ class TestProjectStructureAndAssets(unittest.TestCase):
 
     REQUIRED_FILES = [
         "server.py",
+        "firebase.json",
+        "firestore.rules",
         "generate_icons.py",
         "README.md",
         "public/index.html",
@@ -418,11 +420,14 @@ class TestProjectStructureAndAssets(unittest.TestCase):
         "public/icons/icon-512.png",
         "public/js/app.js",
         "public/js/state.js",
+        "public/js/cloud-sync.js",
         "public/js/audio.js",
         "public/js/conjugator.js",
         "public/js/data/curriculum-track1.js",
         "public/js/data/curriculum-track2.js",
         "public/js/data/kana-kanji.js",
+        "public/js/data/script-courses.js",
+        "public/js/data/natural-japanese.js",
         "public/js/data/readings.js",
         "public/js/data/roleplay.js",
         "public/js/views/roadmap.js",
@@ -654,6 +659,40 @@ class TestDatasetsAndCopyrightSafety(unittest.TestCase):
             for q in story["questions"]:
                 self.assertIn(q["answer"], q["options"])
 
+    def test_script_courses_dataset(self) -> None:
+        exports = parse_js_data_exports(JS_DIR / "data" / "script-courses.js")
+        courses = exports["SCRIPT_COURSES"]
+        self.assertIsInstance(courses, list)
+        self.assertEqual(len(courses), 3)
+        self.assertEqual(
+            [c["id"] for c in courses],
+            ["script-hiragana", "script-katakana", "script-kanji"],
+        )
+        total_subs = 0
+        for course in courses:
+            subs = course["subLessons"]
+            total_subs += len(subs)
+            for sub in subs:
+                self.assertTrue(sub["id"])
+                self.assertGreaterEqual(len(sub["items"]), 6)
+                self.assertGreaterEqual(len(sub["quiz"]), 5)
+                for q in sub["quiz"]:
+                    self.assertIn(q["answer"], q["options"])
+        self.assertEqual(total_subs, 20)
+
+    def test_natural_japanese_dataset(self) -> None:
+        exports = parse_js_data_exports(JS_DIR / "data" / "natural-japanese.js")
+        packs = exports["NATURAL_PHRASE_PACKS"]
+        scenarios = exports["LOCAL_CONVERSATION_SCENARIOS"]
+        self.assertIsInstance(packs, list)
+        self.assertEqual(len(packs), 6)
+        self.assertGreaterEqual(sum(len(p["phrases"]) for p in packs), 30)
+        self.assertIsInstance(scenarios, list)
+        self.assertEqual(len(scenarios), 6)
+        for sc in scenarios:
+            self.assertEqual(sc.get("style"), "local")
+            self.assertGreaterEqual(len(sc["turns"]), 4)
+
     def test_zero_forbidden_copyright_or_local_path_references_in_public(self) -> None:
         forbidden_patterns = [
             ("Downloads", re.compile(r"\bDownloads\b")),
@@ -693,6 +732,9 @@ class TestHttpServerAndMimeTypes(unittest.TestCase):
                 ("/", "text/html"),
                 ("/index.html", "text/html"),
                 ("/js/app.js", "application/javascript"),
+                ("/js/cloud-sync.js", "application/javascript"),
+                ("/js/data/script-courses.js", "application/javascript"),
+                ("/js/data/natural-japanese.js", "application/javascript"),
                 ("/js/data/readings.js", "application/javascript"),
                 ("/js/views/roadmap.js", "application/javascript"),
                 ("/js/views/reader.js", "application/javascript"),
@@ -722,6 +764,66 @@ class TestHttpServerAndMimeTypes(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             thread.join(timeout=5)
+
+    def test_lan_profile_sync_api_roundtrip(self) -> None:
+        import hashlib
+        import urllib.parse
+
+        test_email = "unittest-sync-check@example.com"
+        digest = hashlib.sha256(test_email.encode("utf-8")).hexdigest()
+        profile_file = ROOT_DIR / ".profiles" / f"{digest}.json"
+        if profile_file.exists():
+            profile_file.unlink()
+
+        srv = server.create_server(port=0, host="127.0.0.1")
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = srv.server_address[1]
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                health = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(health.get("ok"))
+                self.assertTrue(health.get("lanSync"))
+
+            encoded_key = urllib.parse.quote(test_email, safe="")
+            profile_url = f"http://127.0.0.1:{port}/api/profile?key={encoded_key}"
+            with urllib.request.urlopen(profile_url, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                empty_payload = json.loads(resp.read().decode("utf-8"))
+                self.assertFalse(empty_payload.get("found"))
+
+            sample_state = {
+                "stats": {"xp": 150, "streak": 3},
+                "lessons": {"hira-1": {"completed": True, "quizBestScore": 100}},
+                "srs": {},
+                "customCards": [],
+                "lessonNotes": {},
+                "profile": {"email": test_email, "displayName": "Test Learner"},
+            }
+            req = urllib.request.Request(
+                profile_url,
+                data=json.dumps({"state": sample_state}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                saved = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(saved.get("ok"))
+
+            with urllib.request.urlopen(profile_url, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                loaded = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(loaded.get("found"))
+                self.assertEqual(loaded["state"]["stats"]["xp"], 150)
+                self.assertTrue(loaded["state"]["lessons"]["hira-1"]["completed"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            thread.join(timeout=5)
+            if profile_file.exists():
+                profile_file.unlink()
 
 
 if __name__ == "__main__":
