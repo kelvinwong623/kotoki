@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Kotoki Sensei">
+  <meta name="theme-color" content="#2B4C7E">
+  <meta name="description" content="Kotoki Sensei — Focused conversational Japanese tutor PWA with live AI step-by-step coaching and interactive offline lesson dialogues.">
+  <title>Kotoki Sensei — Conversational Japanese Tutor</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/icon-180.png">
+  <link rel="icon" type="image/png" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/css/styles.css">
+  <style>
+    .tutor-shell {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .tutor-header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+
+    .tutor-brand-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .tutor-back-link {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--primary);
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+      box-shadow: var(--shadow-sm);
+      transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+    }
+
+    .tutor-back-link:hover {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+    }
+
+    .tutor-back-link:active {
+      transform: scale(0.97);
+    }
+
+    .tutor-shell .app-main {
+      max-width: 1020px;
+      padding-bottom: calc(28px + env(safe-area-inset-bottom));
+    }
+
+    .tutor-workspace {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .tutor-controls-grid {
+      display: grid;
+      grid-template-columns: minmax(220px, 1.15fr) minmax(240px, 1fr);
+      gap: 12px;
+      align-items: end;
+    }
+
+    @media (max-width: 720px) {
+      .tutor-controls-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .tutor-key-details {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface-muted);
+      padding: 12px 16px;
+    }
+
+    .tutor-key-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      cursor: pointer;
+      list-style: none;
+      min-height: 36px;
+      font-weight: 700;
+      font-size: 0.92rem;
+      color: var(--primary);
+    }
+
+    .tutor-key-summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .tutor-key-chevron {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      transition: transform 0.18s ease;
+    }
+
+    .tutor-key-details[open] .tutor-key-chevron {
+      transform: rotate(180deg);
+    }
+
+    .tutor-chat-layout {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      height: clamp(420px, 60dvh, 720px);
+    }
+
+    @media (max-width: 720px) {
+      .tutor-chat-layout {
+        height: clamp(380px, 56dvh, 620px);
+      }
+    }
+
+    .tutor-bubble-sensei {
+      max-width: min(88%, 680px);
+      gap: 8px;
+    }
+
+    @media (max-width: 600px) {
+      .tutor-bubble-sensei {
+        max-width: 96%;
+      }
+    }
+
+    .tutor-feedback-banner {
+      padding: 8px 12px;
+      border-radius: var(--radius-sm);
+      font-size: 0.86rem;
+      line-height: 1.45;
+    }
+
+    .tutor-feedback-banner--good {
+      background: var(--success-soft);
+      border-left: 3.5px solid var(--success);
+      color: var(--text);
+    }
+
+    .tutor-feedback-banner--coach {
+      background: var(--warning-soft);
+      border-left: 3.5px solid var(--warning);
+      color: var(--text);
+    }
+
+    .tutor-example-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .tutor-tip-box {
+      background: var(--primary-soft);
+      border-left: 3.5px solid var(--primary);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px;
+      font-size: 0.86rem;
+      line-height: 1.45;
+      color: var(--text);
+    }
+
+    .tutor-bubble-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 2px;
+    }
+
+    .tutor-composer-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .tutor-chip-btn {
+      height: auto;
+      padding: 8px 14px;
+      text-align: left;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+    }
+
+    .tutor-shell .toast-root {
+      bottom: calc(20px + env(safe-area-inset-bottom));
+    }
+  </style>
+</head>
+<body>
+  <div class="tutor-shell">
+    <header class="app-header tutor-header">
+      <div class="tutor-brand-wrap">
+        <a href="/#chat" class="tutor-back-link">← Back to Kotoki</a>
+        <div class="header-title-wrap">
+          <h1 class="header-title">Kotoki Sensei <span class="jp" style="font-weight: 600; color: var(--primary);">コトキ先生</span></h1>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <div class="header-toggles" role="group" aria-label="Tutor display and audio settings">
+          <button type="button" id="tutor-furigana" class="pill-btn active" aria-pressed="true">あ Furigana</button>
+          <button type="button" id="tutor-romaji" class="pill-btn active" aria-pressed="true">Aa Romaji</button>
+          <button type="button" id="tutor-autospeak" class="pill-btn" aria-pressed="false">🔊 Auto-Speak</button>
+          <button type="button" id="tutor-theme" class="pill-btn" aria-label="Toggle color theme">🌙 Dark</button>
+        </div>
+
+        <div class="header-stats" aria-label="Shared Kotoki progress">
+          <span id="tutor-xp" class="stat-pill stat-pill--xp" title="Shared XP across Kotoki">★ 0 XP</span>
+        </div>
+      </div>
+    </header>
+
+    <main id="tutor-main" class="app-main" tabindex="-1"></main>
+
+    <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script type="module" src="/js/tutor.js"></script>
+</body>
+</html>

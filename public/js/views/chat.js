@@ -47,6 +47,7 @@ const chatState = {
   // Live AI Sensei state
   aiLessonId: 1,
   aiStyle: "polite", // 'polite' | 'natural'
+  aiTeachingMode: "teach", // 'teach' | 'free'
   aiMessages: [],
   aiDraft: "",
   aiLoading: false,
@@ -259,11 +260,13 @@ async function callLiveAiProvider({
   model,
   lessonId,
   aiStyle,
+  aiTeachingMode = "teach",
   allLessons,
   history,
 }) {
   const lessonContext = buildLessonContextPrompt(lessonId, allLessons);
   const isNaturalLocal = aiStyle === "natural";
+  const isTeachStepByStep = aiTeachingMode !== "free";
   const styleInstructions = isNaturalLocal
     ? [
         "Conversational Style: Natural Local Tokyo Japanese.",
@@ -277,10 +280,22 @@ async function callLiveAiProvider({
         "In your English feedback, gently coach grammar particles and polite verb/adjective endings.",
       ].join(" ");
 
+  const teachingInstructions = isTeachStepByStep
+    ? [
+        "Teaching Mode: Teach Step-by-Step through Dialogue.",
+        "Actively teach one useful grammar point, particle, or phrasing tip from the target lesson per turn in `feedback` while gently correcting any learner mistakes.",
+        "End your Japanese reply (`jp`) with a clear, encouraging follow-up question that invites the learner to practice that pattern.",
+      ].join(" ")
+    : [
+        "Teaching Mode: Free Conversation.",
+        "Keep the conversation flowing naturally at the target lesson level and offer brief, encouraging coaching in `feedback`.",
+      ].join(" ");
+
   const systemPrompt = [
-    "You are KotoPad Sensei, a warm, encouraging Japanese tutor.",
+    "You are Kotoki Sensei, a warm, encouraging Japanese tutor.",
     lessonContext,
     styleInstructions,
+    teachingInstructions,
     "Annotate kanji words using inline furigana brackets like 漢字[かんじ] (for example: 私[わたし]は学生[がくせい]です).",
     "Return ONLY valid JSON with these exact keys:",
     '{ "jp": "<Japanese reply with 漢字[かんじ] furigana>", "romaji": "<natural romaji>", "en": "<natural English translation>", "feedback": "<1-2 concise sentences of friendly English coaching on the learner\'s Japanese>" }',
@@ -935,7 +950,10 @@ export function renderChat(container, ctx) {
                 Bring your own Gemini or OpenAI API key for open-ended Japanese chat. Your key stays strictly in your browser's <code>localStorage</code>.
               </p>
             </div>
-            <span class="badge">Offline Guided Mode Always Free</span>
+            <div class="row-wrap" style="gap: 8px;">
+              <a href="/tutor.html" class="btn btn-secondary btn-sm" style="text-decoration: none;">↗ Open Focused AI Tutor</a>
+              <span class="badge">Offline Guided Mode Always Free</span>
+            </div>
           </div>
 
           <div class="grid-2">
@@ -1061,11 +1079,15 @@ export function renderChat(container, ctx) {
               <span class="badge ${chatState.aiStyle === "natural" ? "badge-accent" : ""}">
                 ${chatState.aiStyle === "natural" ? "🗣️ Natural Local Japanese" : "🤖 Polite Textbook"}
               </span>
+              <span class="badge ${chatState.aiTeachingMode !== "free" ? "badge-success" : ""}">
+                ${chatState.aiTeachingMode !== "free" ? "🎓 Teach Step-by-Step" : "💬 Free Conversation"}
+              </span>
             </div>
             <h2 class="card-title">Live AI Sensei Chat</h2>
           </div>
 
           <div class="row-wrap">
+            <a href="/tutor.html" class="btn btn-secondary btn-sm" style="text-decoration: none;">↗ Open Focused AI Tutor</a>
             <button type="button" class="pill-btn ${chatState.showTranslation ? "active" : ""}" id="btn-ai-toggle-en" aria-pressed="${chatState.showTranslation}">
               ${chatState.showTranslation ? "Hide English" : "Show English"}
             </button>
@@ -1104,6 +1126,32 @@ export function renderChat(container, ctx) {
                 style="flex: 1;"
               >
                 🗣️ Natural Local Japanese
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group" style="grid-column: 1 / -1;">
+            <span class="form-label" id="ai-teaching-mode-label">Teaching Mode</span>
+            <div class="seg-tabs" role="tablist" aria-labelledby="ai-teaching-mode-label" style="width: 100%;">
+              <button
+                type="button"
+                role="tab"
+                class="seg-tab ${chatState.aiTeachingMode !== "free" ? "active" : ""}"
+                data-ai-teaching-mode="teach"
+                aria-selected="${chatState.aiTeachingMode !== "free"}"
+                style="flex: 1;"
+              >
+                🎓 Teach Me Step-by-Step
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="seg-tab ${chatState.aiTeachingMode === "free" ? "active" : ""}"
+                data-ai-teaching-mode="free"
+                aria-selected="${chatState.aiTeachingMode === "free"}"
+                style="flex: 1;"
+              >
+                💬 Free Conversation
               </button>
             </div>
           </div>
@@ -1164,34 +1212,37 @@ export function renderChat(container, ctx) {
           <p class="card-subtitle">Practice structured roleplays, compare textbook vs. local Tokyo speech, or chat with your own AI key.</p>
         </div>
 
-        <div class="seg-tabs" role="tablist" aria-label="Sensei Bot Mode">
-          <button
-            type="button"
-            role="tab"
-            class="seg-tab ${chatState.mode === "guided" ? "active" : ""}"
-            data-chat-mode="guided"
-            aria-selected="${chatState.mode === "guided"}"
-          >
-            Guided Scenarios (${ALL_SCENARIOS.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="seg-tab ${chatState.mode === "local_phrasing" ? "active" : ""}"
-            data-chat-mode="local_phrasing"
-            aria-selected="${chatState.mode === "local_phrasing"}"
-          >
-            Local Phrasing (${TOTAL_LOCAL_PHRASES})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="seg-tab ${chatState.mode === "ai" ? "active" : ""}"
-            data-chat-mode="ai"
-            aria-selected="${chatState.mode === "ai"}"
-          >
-            Live AI Sensei (BYOK)
-          </button>
+        <div class="row-wrap" style="gap: 10px;">
+          <a href="/tutor.html" class="btn btn-primary btn-sm" style="text-decoration: none;">↗ Open Focused AI Tutor</a>
+          <div class="seg-tabs" role="tablist" aria-label="Sensei Bot Mode">
+            <button
+              type="button"
+              role="tab"
+              class="seg-tab ${chatState.mode === "guided" ? "active" : ""}"
+              data-chat-mode="guided"
+              aria-selected="${chatState.mode === "guided"}"
+            >
+              Guided Scenarios (${ALL_SCENARIOS.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="seg-tab ${chatState.mode === "local_phrasing" ? "active" : ""}"
+              data-chat-mode="local_phrasing"
+              aria-selected="${chatState.mode === "local_phrasing"}"
+            >
+              Local Phrasing (${TOTAL_LOCAL_PHRASES})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="seg-tab ${chatState.mode === "ai" ? "active" : ""}"
+              data-chat-mode="ai"
+              aria-selected="${chatState.mode === "ai"}"
+            >
+              Live AI Sensei (BYOK)
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1636,6 +1687,17 @@ export function renderChat(container, ctx) {
       });
     });
 
+    container.querySelectorAll("[data-ai-teaching-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextTeachingMode =
+          btn.dataset.aiTeachingMode === "free" ? "free" : "teach";
+        if (nextTeachingMode !== chatState.aiTeachingMode) {
+          chatState.aiTeachingMode = nextTeachingMode;
+          renderChat(container, ctx);
+        }
+      });
+    });
+
     container.querySelector("#btn-ai-toggle-en")?.addEventListener("click", () => {
       chatState.showTranslation = !chatState.showTranslation;
       renderChat(container, ctx);
@@ -1685,12 +1747,14 @@ export function renderChat(container, ctx) {
 
       try {
         const activeStyle = chatState.aiStyle;
+        const activeTeachingMode = chatState.aiTeachingMode;
         const reply = await callLiveAiProvider({
           provider: apiProvider,
           apiKey,
           model: apiModel,
           lessonId: chatState.aiLessonId,
           aiStyle: activeStyle,
+          aiTeachingMode: activeTeachingMode,
           allLessons: ctx?.allLessons,
           history: chatState.aiMessages,
         });
@@ -1724,7 +1788,11 @@ export function renderChat(container, ctx) {
 
     container.querySelector("#btn-ai-starter")?.addEventListener("click", () => {
       const starterMsg =
-        chatState.aiStyle === "natural"
+        chatState.aiTeachingMode !== "free"
+          ? chatState.aiStyle === "natural"
+            ? `おつかれさまです！Lesson ${chatState.aiLessonId}の自然な東京の日本語をステップごとに教えてください！`
+            : `こんにちは！Lesson ${chatState.aiLessonId}の文法と会話をステップごとに教えてください。`
+          : chatState.aiStyle === "natural"
           ? "おつかれさまです！今日、自然な日本語で話しましょう！"
           : "こんにちは！よろしくお願いします。";
       sendAiTurn(starterMsg);
