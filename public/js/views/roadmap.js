@@ -1,5 +1,6 @@
 import { speakJapanese, formatJapanese, stripFurigana, escapeHtml } from "../audio.js";
 import { addXP, markLessonProgress, getDueCards } from "../state.js";
+import { SCRIPT_COURSES } from "../data/script-courses.js";
 
 let selectedTrack = 1;
 let activeSubTab = "grammar"; // "grammar" | "vocab" | "quiz"
@@ -7,6 +8,11 @@ let currentLessonId = null;
 let vocabQuery = "";
 let quizState = null;
 let renderGeneration = 0;
+
+let activeScriptCourseId = null;
+let activeSubLessonId = null;
+let activeScriptSubTab = "learn"; // "learn" | "quiz"
+let scriptQuizState = null;
 
 function shuffleArray(items) {
   const arr = [...items];
@@ -106,67 +112,72 @@ function renderDashboard(container, ctx) {
   ];
   const dueCount = getDueCards(duePool).length;
 
-  const trackLessons = lessons.filter((l) => getLessonTrack(l) === selectedTrack);
+  const trackLessons = selectedTrack === "scripts"
+    ? []
+    : lessons.filter((l) => getLessonTrack(l) === selectedTrack);
+  const totalScriptSubLessons = SCRIPT_COURSES.reduce(
+    (sum, course) => sum + (Array.isArray(course.subLessons) ? course.subLessons.length : 0),
+    0
+  );
 
-  container.innerHTML = `
-    <div class="stack-lg" data-kotopad-view="roadmap" data-kotopad-lesson-id="">
-      <section class="card">
-        <div class="row-between" style="align-items: flex-start;">
-          <div class="stack-sm" style="flex: 1 1 320px;">
-            <div class="row-wrap">
-              <span class="badge badge-primary">KotoPad Curriculum</span>
-              <span class="badge">${completedLessons} / ${totalLessons} Lessons Complete (${progressPct}%)</span>
-            </div>
-            <h2 class="card-title" style="font-size: clamp(1.25rem, 2.2vw, 1.55rem);">
-              Japanese Learning Roadmap
-            </h2>
-            <p class="card-subtitle" style="margin-top: 0;">
-              Follow the 23-lesson progression from N5 basics to N4 conversation, or jump straight into spaced-repetition reviews.
-            </p>
-            <div class="progress-bar" aria-label="Overall curriculum completion ${progressPct}%">
-              <div class="progress-fill" style="width: ${progressPct}%;"></div>
-            </div>
-          </div>
+  const trackCountLabel = selectedTrack === "scripts"
+    ? `${SCRIPT_COURSES.length} Script Courses · ${totalScriptSubLessons} Sub-Lessons`
+    : `${trackLessons.length} Lessons in Track ${selectedTrack === 1 ? "I" : "II"}`;
 
-          <div class="stack-sm" style="min-width: 220px; align-items: stretch;">
-            <div class="row-wrap" style="justify-content: flex-end;">
-              <span class="stat-pill stat-pill--xp">★ ${totalXP.toLocaleString()} XP</span>
-              <span class="stat-pill">🗂 ${dueCount} Due</span>
-            </div>
-            <button type="button" id="roadmap-study-due-btn" class="btn btn-accent">
-              Study Due Cards (${dueCount})
-            </button>
-          </div>
-        </div>
+  const mainContentMarkup = selectedTrack === "scripts"
+    ? `
+      <section class="script-course-grid grid-3" aria-label="Script courses">
+        ${SCRIPT_COURSES.map((course) => {
+          const subLessons = Array.isArray(course.subLessons) ? course.subLessons : [];
+          const totalSubs = subLessons.length;
+          const doneSubs = subLessons.filter((sub) => Boolean(lessonProgressMap[sub.id]?.completed)).length;
+          const coursePct = totalSubs > 0 ? Math.round((doneSubs / totalSubs) * 100) : 0;
+          const isCourseDone = totalSubs > 0 && doneSubs === totalSubs;
+
+          return `
+            <article class="lesson-card ${isCourseDone ? "is-completed" : ""}">
+              <div class="stack-sm">
+                <div class="row-between" style="align-items: center;">
+                  <span class="badge ${isCourseDone ? "badge-success" : "badge-primary"}">
+                    ${escapeHtml(course.badge || "")}
+                  </span>
+                  <span class="badge ${isCourseDone ? "badge-success" : ""}">
+                    ${doneSubs} / ${totalSubs} Sub-Lessons Complete
+                  </span>
+                </div>
+
+                <div>
+                  <div class="jp-lg" style="color: var(--primary); font-weight: 700;">
+                    ${escapeHtml(course.japaneseTitle || "")}
+                  </div>
+                  <h3 class="card-title" style="margin-top: 2px;">
+                    ${escapeHtml(course.title || "")}
+                  </h3>
+                  <p class="card-subtitle">
+                    ${escapeHtml(course.description || "")}
+                  </p>
+                </div>
+              </div>
+
+              <div class="stack-sm">
+                <div class="progress-bar" aria-label="${escapeHtml(course.title || "")} completion ${coursePct}%">
+                  <div class="progress-fill" style="width: ${coursePct}%;"></div>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  data-open-script-course="${escapeHtml(course.id)}"
+                  style="width: 100%;"
+                >
+                  Open Course
+                </button>
+              </div>
+            </article>
+          `;
+        }).join("")}
       </section>
-
-      <div class="row-between">
-        <div class="seg-tabs" role="tablist" aria-label="Curriculum Tracks">
-          <button
-            type="button"
-            role="tab"
-            class="seg-tab ${selectedTrack === 1 ? "active" : ""}"
-            aria-selected="${selectedTrack === 1 ? "true" : "false"}"
-            data-track-tab="1"
-          >
-            Track I (Lessons 1–12 · N5 Foundation)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="seg-tab ${selectedTrack === 2 ? "active" : ""}"
-            aria-selected="${selectedTrack === 2 ? "true" : "false"}"
-            data-track-tab="2"
-          >
-            Track II (Lessons 13–23 · N4 Bridge)
-          </button>
-        </div>
-
-        <span class="text-muted" style="font-size: 0.875rem; font-weight: 600;">
-          ${trackLessons.length} Lessons in Track ${selectedTrack === 1 ? "I" : "II"}
-        </span>
-      </div>
-
+    `
+    : `
       <section class="lesson-grid" aria-label="Lessons list">
         ${trackLessons
           .map((lesson) => {
@@ -228,6 +239,77 @@ function renderDashboard(container, ctx) {
           })
           .join("")}
       </section>
+    `;
+
+  container.innerHTML = `
+    <div class="stack-lg" data-kotopad-view="roadmap" data-kotopad-lesson-id="">
+      <section class="card">
+        <div class="row-between" style="align-items: flex-start;">
+          <div class="stack-sm" style="flex: 1 1 320px;">
+            <div class="row-wrap">
+              <span class="badge badge-primary">KotoPad Curriculum</span>
+              <span class="badge">${completedLessons} / ${totalLessons} Lessons Complete (${progressPct}%)</span>
+            </div>
+            <h2 class="card-title" style="font-size: clamp(1.25rem, 2.2vw, 1.55rem);">
+              Japanese Learning Roadmap
+            </h2>
+            <p class="card-subtitle" style="margin-top: 0;">
+              Follow the 23-lesson progression from N5 basics to N4 conversation, master Hiragana, Katakana &amp; Kanji scripts, or jump straight into spaced-repetition reviews.
+            </p>
+            <div class="progress-bar" aria-label="Overall curriculum completion ${progressPct}%">
+              <div class="progress-fill" style="width: ${progressPct}%;"></div>
+            </div>
+          </div>
+
+          <div class="stack-sm" style="min-width: 220px; align-items: stretch;">
+            <div class="row-wrap" style="justify-content: flex-end;">
+              <span class="stat-pill stat-pill--xp">★ ${totalXP.toLocaleString()} XP</span>
+              <span class="stat-pill">🗂 ${dueCount} Due</span>
+            </div>
+            <button type="button" id="roadmap-study-due-btn" class="btn btn-accent">
+              Study Due Cards (${dueCount})
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div class="row-between">
+        <div class="seg-tabs" role="tablist" aria-label="Curriculum Tracks">
+          <button
+            type="button"
+            role="tab"
+            class="seg-tab ${selectedTrack === 1 ? "active" : ""}"
+            aria-selected="${selectedTrack === 1 ? "true" : "false"}"
+            data-track-tab="1"
+          >
+            Track I (Lessons 1–12 · N5 Foundation)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="seg-tab ${selectedTrack === 2 ? "active" : ""}"
+            aria-selected="${selectedTrack === 2 ? "true" : "false"}"
+            data-track-tab="2"
+          >
+            Track II (Lessons 13–23 · N4 Bridge)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="seg-tab ${selectedTrack === "scripts" ? "active" : ""}"
+            aria-selected="${selectedTrack === "scripts" ? "true" : "false"}"
+            data-track-tab="scripts"
+          >
+            Scripts (Hiragana · Katakana · Kanji)
+          </button>
+        </div>
+
+        <span class="text-muted" style="font-size: 0.875rem; font-weight: 600;">
+          ${trackCountLabel}
+        </span>
+      </div>
+
+      ${mainContentMarkup}
     </div>
   `;
 
@@ -238,9 +320,12 @@ function renderDashboard(container, ctx) {
 
   container.querySelectorAll("[data-track-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const nextTrack = Number(btn.getAttribute("data-track-tab"));
-      if (nextTrack === 1 || nextTrack === 2) {
+      const raw = btn.getAttribute("data-track-tab");
+      const nextTrack = raw === "scripts" ? "scripts" : Number(raw);
+      if (nextTrack === 1 || nextTrack === 2 || nextTrack === "scripts") {
         selectedTrack = nextTrack;
+        activeScriptCourseId = null;
+        activeSubLessonId = null;
         renderRoadmap(container, ctx);
       }
     });
@@ -249,10 +334,24 @@ function renderDashboard(container, ctx) {
   container.querySelectorAll("[data-open-lesson]").forEach((cardBtn) => {
     cardBtn.addEventListener("click", () => {
       const lessonId = Number(cardBtn.getAttribute("data-open-lesson"));
+      activeScriptCourseId = null;
+      activeSubLessonId = null;
       const beforeGen = renderGeneration;
       ctx?.setActiveLessonId?.(lessonId);
       if (renderGeneration === beforeGen) {
         renderRoadmap(container, { ...ctx, activeLessonId: lessonId });
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-open-script-course]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const courseId = btn.getAttribute("data-open-script-course");
+      if (SCRIPT_COURSES.some((course) => course.id === courseId)) {
+        selectedTrack = "scripts";
+        activeScriptCourseId = courseId;
+        activeSubLessonId = null;
+        renderRoadmap(container, ctx);
       }
     });
   });
@@ -1025,6 +1124,711 @@ function renderLessonStudio(container, ctx, lesson) {
   }
 }
 
+function createScriptQuizSession(sub) {
+  const questions = (sub?.quiz || []).map((q) => ({
+    question: q,
+    selectedOption: null,
+    graded: false,
+    isCorrect: false,
+  }));
+
+  return {
+    subLessonId: sub.id,
+    activeIndex: 0,
+    questions,
+    completed: false,
+    xpAwarded: 0,
+    correctCount: 0,
+    pct: 0,
+  };
+}
+
+function ensureSubLessonSession(sub) {
+  if (!scriptQuizState || scriptQuizState.subLessonId !== sub.id) {
+    activeScriptSubTab = "learn";
+    scriptQuizState = createScriptQuizSession(sub);
+  }
+}
+
+function renderScriptCourseStudio(container, ctx, course) {
+  const state = ctx?.state || {};
+  const lessonProgressMap = state.lessons || {};
+  const subLessons = Array.isArray(course.subLessons) ? course.subLessons : [];
+  const totalSubs = subLessons.length;
+  const doneSubs = subLessons.filter((sub) => Boolean(lessonProgressMap[sub.id]?.completed)).length;
+  const coursePct = totalSubs > 0 ? Math.round((doneSubs / totalSubs) * 100) : 0;
+  const isCourseDone = totalSubs > 0 && doneSubs === totalSubs;
+
+  container.innerHTML = `
+    <div class="stack" data-kotopad-view="roadmap" data-kotopad-lesson-id="" data-kotopad-script-course="${escapeHtml(course.id)}">
+      <header class="card stack-sm">
+        <div class="row-between">
+          <button type="button" id="script-course-back-btn" class="btn btn-ghost">
+            ← Back to Roadmap
+          </button>
+
+          <div class="row-wrap">
+            <span class="badge">${escapeHtml(course.badge || "")}</span>
+            <span class="badge ${isCourseDone ? "badge-success" : "badge-primary"}">
+              ${doneSubs} / ${totalSubs} Sub-Lessons Complete (${coursePct}%)
+            </span>
+          </div>
+        </div>
+
+        <div class="stack-sm" style="gap: 6px;">
+          <div class="jp-lg" style="color: var(--primary);">
+            ${escapeHtml(course.japaneseTitle || "")}
+          </div>
+          <h2 class="card-title" style="font-size: clamp(1.3rem, 2.3vw, 1.65rem);">
+            ${escapeHtml(course.title || "")}
+          </h2>
+          <p class="card-subtitle">${escapeHtml(course.description || "")}</p>
+        </div>
+
+        <div class="progress-bar" aria-label="${escapeHtml(course.title || "")} overall progress ${coursePct}%">
+          <div class="progress-fill" style="width: ${coursePct}%;"></div>
+        </div>
+
+        <div class="row-wrap" style="padding-top: 4px;">
+          <button type="button" id="script-course-writing-btn" class="btn btn-secondary">
+            Practice in Writing Pad
+          </button>
+          <button type="button" id="script-course-flashcards-btn" class="btn btn-primary">
+            Study in Flashcards
+          </button>
+        </div>
+      </header>
+
+      <section class="sublesson-list stack" aria-label="Course sub-lessons">
+        ${subLessons
+          .map((sub) => {
+            const p = lessonProgressMap[sub.id] || {};
+            const isDone = Boolean(p.completed);
+            const bestScore = typeof p.quizBestScore === "number" ? p.quizBestScore : null;
+            const items = Array.isArray(sub.items) ? sub.items : [];
+            const previewItems = items.slice(0, 6);
+            const quizCount = Array.isArray(sub.quiz) ? sub.quiz.length : 0;
+
+            return `
+              <button
+                type="button"
+                class="lesson-card card--interactive ${isDone ? "is-completed" : ""}"
+                data-open-sublesson="${escapeHtml(sub.id)}"
+                style="text-align: left; width: 100%;"
+              >
+                <div class="stack-sm" style="width: 100%;">
+                  <div class="row-between" style="align-items: center;">
+                    <div class="row-wrap">
+                      <span class="badge ${isDone ? "badge-success" : "badge-primary"}">
+                        Lesson ${sub.order}
+                      </span>
+                      <span class="jp-md" style="color: var(--primary); font-weight: 700;">
+                        ${escapeHtml(sub.japaneseTitle || "")}
+                      </span>
+                    </div>
+
+                    <div class="row-wrap" style="gap: 6px;">
+                      ${isDone ? `<span class="badge badge-success">✓ Completed</span>` : ""}
+                      ${bestScore !== null ? `<span class="badge badge-warning">Best ${bestScore}%</span>` : ""}
+                      <span class="badge">${items.length} Items · ${quizCount} Quiz</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 class="card-title">${escapeHtml(sub.title || "")}</h3>
+                    <p class="card-subtitle">${escapeHtml(sub.summary || "")}</p>
+                  </div>
+
+                  <div class="row-wrap" aria-label="Character preview">
+                    ${previewItems
+                      .map(
+                        (item) =>
+                          `<span class="tag jp" style="font-size: 1rem; font-weight: 700; color: var(--text);">${escapeHtml(
+                            item.char || ""
+                          )}</span>`
+                      )
+                      .join("")}
+                    ${
+                      items.length > 6
+                        ? `<span class="text-muted" style="font-size: 0.8rem; font-weight: 600;">+${items.length - 6} more</span>`
+                        : ""
+                    }
+                  </div>
+                </div>
+              </button>
+            `;
+          })
+          .join("")}
+      </section>
+    </div>
+  `;
+
+  container.querySelector("#script-course-back-btn")?.addEventListener("click", () => {
+    activeScriptCourseId = null;
+    activeSubLessonId = null;
+    selectedTrack = "scripts";
+    renderRoadmap(container, ctx);
+  });
+
+  container.querySelector("#script-course-writing-btn")?.addEventListener("click", () => {
+    ctx?.navigate?.("writing");
+  });
+
+  container.querySelector("#script-course-flashcards-btn")?.addEventListener("click", () => {
+    ctx?.setFlashcardDeck?.(course.scriptKey);
+    ctx?.navigate?.("flashcards");
+  });
+
+  container.querySelectorAll("[data-open-sublesson]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const subId = btn.getAttribute("data-open-sublesson");
+      const sub = subLessons.find((s) => s.id === subId);
+      if (sub) {
+        activeSubLessonId = sub.id;
+        activeScriptSubTab = "learn";
+        scriptQuizState = createScriptQuizSession(sub);
+        renderRoadmap(container, ctx);
+      }
+    });
+  });
+}
+
+function renderScriptLearnTab(panel, sub, ctx, onSwitchToQuiz) {
+  const showRomaji = Boolean(ctx?.state?.settings?.showRomaji);
+  const tips = Array.isArray(sub.tips) ? sub.tips : [];
+  const items = Array.isArray(sub.items) ? sub.items : [];
+
+  panel.innerHTML = `
+    <div class="stack">
+      ${
+        tips.length > 0
+          ? `
+          <section class="card stack-sm" style="border-left: 4px solid var(--warning);">
+            <div class="row-wrap">
+              <span class="badge badge-warning">Study Tips</span>
+            </div>
+            <ul style="margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px;">
+              ${tips.map((tip) => `<li>${escapeHtml(tip)}</li>`).join("")}
+            </ul>
+          </section>
+        `
+          : ""
+      }
+
+      <section class="char-study-grid lesson-grid" aria-label="Script characters">
+        ${items
+          .map((item, idx) => {
+            const strokesNum = Number(item.strokes) || 1;
+            const example = item.example || null;
+
+            return `
+              <article class="card stack-sm" style="justify-content: space-between;">
+                <div class="stack-sm">
+                  <div class="row-between" style="align-items: flex-start;">
+                    <div class="jp-xl" style="color: var(--primary); line-height: 1.15;">
+                      ${escapeHtml(item.char || "")}
+                    </div>
+                    <span class="badge badge-primary">
+                      ${strokesNum} ${strokesNum === 1 ? "stroke" : "strokes"}
+                    </span>
+                  </div>
+
+                  <div class="stack-sm" style="gap: 2px;">
+                    <div class="jp-md" style="font-weight: 700;">
+                      ${escapeHtml(item.reading || "")}
+                    </div>
+                    ${showRomaji && item.romaji ? `<div class="romaji">${escapeHtml(item.romaji)}</div>` : ""}
+                  </div>
+
+                  <p style="margin: 0; font-weight: 600; font-size: 0.94rem;">
+                    ${escapeHtml(item.meaning || "")}
+                  </p>
+
+                  ${
+                    item.strokeTip
+                      ? `<p class="text-muted" style="margin: 0; font-size: 0.86rem;">
+                           <strong>Stroke Tip:</strong> ${escapeHtml(item.strokeTip)}
+                         </p>`
+                      : ""
+                  }
+                </div>
+
+                <div class="stack-sm">
+                  ${
+                    example
+                      ? `<div class="card-muted stack-sm" style="padding: 10px 12px; gap: 2px;">
+                           <div class="text-muted" style="font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;">
+                             Example Word
+                           </div>
+                           <div class="row-wrap" style="gap: 6px; align-items: baseline;">
+                             <span class="jp-md" style="font-weight: 700;">${escapeHtml(example.jp || "")}</span>
+                             ${
+                               example.reading
+                                 ? `<span class="text-muted" style="font-size: 0.86rem;">(${escapeHtml(example.reading)})</span>`
+                                 : ""
+                             }
+                           </div>
+                           ${example.en ? `<div style="font-size: 0.86rem;">${escapeHtml(example.en)}</div>` : ""}
+                         </div>`
+                      : ""
+                  }
+
+                  <div class="row-wrap" style="gap: 8px;">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-secondary"
+                      data-speak-script-item="${idx}"
+                      data-rate="1.0"
+                      aria-label="Listen to ${escapeHtml(item.reading || item.char || "")} at 1.0x speed"
+                      style="flex: 1 1 auto;"
+                    >
+                      🔊 1.0x
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-speak-script-item="${idx}"
+                      data-rate="0.7"
+                      aria-label="Listen to ${escapeHtml(item.reading || item.char || "")} at 0.7x slow speed"
+                      style="flex: 1 1 auto;"
+                    >
+                      🐢 0.7x
+                    </button>
+                  </div>
+                </div>
+              </article>
+            `;
+          })
+          .join("")}
+      </section>
+
+      <div class="card row-between">
+        <div>
+          <h4 style="margin: 0;">Ready to lock these characters into memory?</h4>
+          <p class="card-subtitle" style="margin: 2px 0 0;">
+            Practice drawing stroke shapes or take the 5-question sub-lesson quiz to complete this step.
+          </p>
+        </div>
+        <div class="row-wrap">
+          <button type="button" id="sublesson-practice-writing-btn" class="btn btn-secondary">
+            Practice Writing
+          </button>
+          <button type="button" id="sublesson-take-quiz-btn" class="btn btn-primary">
+            Take Sub-Lesson Quiz
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  panel.querySelectorAll("[data-speak-script-item]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.getAttribute("data-speak-script-item"));
+      const rate = Number(btn.getAttribute("data-rate") || 1.0);
+      const item = items[idx];
+      if (!item) return;
+      const spoke = speakJapanese(item.reading || item.char, { rate });
+      if (!spoke) {
+        ctx?.showToast?.("Speech synthesis is unavailable on this device.", "warning");
+      }
+    });
+  });
+
+  panel.querySelector("#sublesson-practice-writing-btn")?.addEventListener("click", () => {
+    ctx?.navigate?.("writing");
+  });
+
+  panel.querySelector("#sublesson-take-quiz-btn")?.addEventListener("click", onSwitchToQuiz);
+}
+
+function renderScriptQuizTab(panel, course, sub, ctx, container, onRefreshView) {
+  const session = scriptQuizState;
+  const questions = session?.questions || [];
+  const subLessons = Array.isArray(course.subLessons) ? course.subLessons : [];
+  const currentIdxInCourse = subLessons.findIndex((s) => s.id === sub.id);
+  const nextSub = currentIdxInCourse >= 0 ? subLessons[currentIdxInCourse + 1] || null : null;
+
+  if (questions.length === 0) {
+    panel.innerHTML = `
+      <div class="card">
+        <p class="text-muted" style="margin: 0;">No quiz questions are available for this sub-lesson yet.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const answeredCount = questions.filter((item) => item.graded).length;
+  const correctCount = questions.filter((item) => item.isCorrect).length;
+  const totalCount = questions.length;
+  const activeIdx = Math.min(Math.max(0, session.activeIndex), totalCount - 1);
+  const current = questions[activeIdx];
+  const q = current.question;
+
+  const finalizeIfAllAnswered = (activeCtx) => {
+    const done = questions.every((item) => item.graded);
+    if (!done || session.completed) return activeCtx;
+
+    const correct = questions.filter((item) => item.isCorrect).length;
+    const pct = Math.round((correct / totalCount) * 100);
+    const earnedXP = correct * 5;
+
+    session.completed = true;
+    session.correctCount = correct;
+    session.pct = pct;
+    session.xpAwarded = earnedXP;
+
+    const beforeGen = renderGeneration;
+    const updatedLesson = markLessonProgress(sub.id, {
+      completed: pct >= 60,
+      quizBestScore: pct,
+    });
+    const updatedStats = earnedXP > 0 ? addXP(earnedXP, "script_quiz") : null;
+
+    ctx?.showToast?.(
+      pct >= 60
+        ? `Sub-lesson passed (${pct}%)! +${earnedXP} XP`
+        : `Quiz finished (${pct}%). +${earnedXP} XP`,
+      pct >= 60 ? "success" : "warning"
+    );
+
+    if (renderGeneration !== beforeGen) {
+      return null;
+    }
+
+    return cloneCtxWithStatePatch(activeCtx, {
+      lessonId: sub.id,
+      lessonPatch: updatedLesson,
+      statsPatch: updatedStats,
+    });
+  };
+
+  panel.innerHTML = `
+    <div class="stack">
+      ${
+        session.completed
+          ? `
+          <section
+            class="card"
+            style="border-color: ${session.pct >= 60 ? "var(--success)" : "var(--warning)"}; background: ${
+              session.pct >= 60 ? "var(--success-soft)" : "var(--warning-soft)"
+            };"
+          >
+            <div class="row-between">
+              <div class="stack-sm" style="gap: 4px;">
+                <span class="badge ${session.pct >= 60 ? "badge-success" : "badge-warning"}">
+                  ${session.pct >= 60 ? "✓ Sub-Lesson Completed" : "Keep Practicing (60%+ to Complete)"}
+                </span>
+                <h3 class="card-title" style="font-size: 1.25rem;">
+                  Score: ${session.correctCount}/${totalCount} (${session.pct}%)
+                </h3>
+                <p style="margin: 0; font-weight: 600;">
+                  Earned +${session.xpAwarded} XP for this quiz attempt.
+                </p>
+              </div>
+              <div class="row-wrap">
+                <button type="button" id="script-quiz-retry-btn" class="btn btn-primary">
+                  Retry Quiz
+                </button>
+                ${
+                  nextSub
+                    ? `<button type="button" id="script-quiz-next-sub-btn" class="btn btn-secondary">
+                         Next Sub-Lesson →
+                       </button>`
+                    : `<button type="button" id="script-quiz-finish-course-btn" class="btn btn-secondary">
+                         Back to ${escapeHtml(course.title || "Course")}
+                       </button>`
+                }
+              </div>
+            </div>
+          </section>
+        `
+          : ""
+      }
+
+      <div class="card stack">
+        <div class="row-between">
+          <div class="row-wrap" role="tablist" aria-label="Quiz questions">
+            ${questions
+              .map((item, idx) => {
+                const isCurrent = idx === activeIdx;
+                let stateClass = "";
+                if (item.graded) {
+                  stateClass = item.isCorrect ? "btn-success" : "btn-danger";
+                } else if (isCurrent) {
+                  stateClass = "btn-primary";
+                }
+                return `
+                  <button
+                    type="button"
+                    class="btn btn-sm ${stateClass}"
+                    data-script-quiz-step="${idx}"
+                    aria-label="Question ${idx + 1}${item.graded ? (item.isCorrect ? " (correct)" : " (incorrect)") : ""}"
+                    style="min-width: 44px;"
+                  >
+                    ${idx + 1}
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+          <span class="badge badge-primary">
+            Question ${activeIdx + 1} / ${totalCount} · ${correctCount}/${answeredCount} Correct
+          </span>
+        </div>
+
+        <div class="stack-sm">
+          <span class="badge" style="align-self: flex-start;">Multiple Choice</span>
+          <h3 class="card-title" style="font-size: 1.15rem;">
+            ${escapeHtml(q.prompt || "")}
+          </h3>
+          ${
+            q.display
+              ? `<div class="card-muted jp-lg" style="padding: 14px 18px; text-align: center; font-weight: 700;">
+                   ${escapeHtml(q.display)}
+                 </div>`
+              : ""
+          }
+        </div>
+
+        <div class="quiz-options">
+          ${(q.options || [])
+            .map((opt, optIdx) => {
+              let cls = "";
+              if (current.graded) {
+                if (opt === q.answer) {
+                  cls = "is-correct";
+                } else if (opt === current.selectedOption) {
+                  cls = "is-wrong";
+                }
+              }
+              return `
+                <button
+                  type="button"
+                  class="quiz-option ${cls}"
+                  data-script-quiz-opt="${optIdx}"
+                  ${current.graded ? "disabled" : ""}
+                >
+                  <span class="badge" style="flex-shrink: 0;">${String.fromCharCode(65 + optIdx)}</span>
+                  <span class="jp">${escapeHtml(opt)}</span>
+                </button>
+              `;
+            })
+            .join("")}
+        </div>
+
+        ${
+          current.graded
+            ? `
+            <div
+              class="card-muted stack-sm"
+              style="border-left: 4px solid ${current.isCorrect ? "var(--success)" : "var(--danger)"};"
+            >
+              <div class="row-wrap">
+                <span class="badge ${current.isCorrect ? "badge-success" : "badge-accent"}">
+                  ${current.isCorrect ? "✓ Correct!" : "✗ Not quite"}
+                </span>
+              </div>
+              ${q.explanation ? `<p style="margin: 0;">${escapeHtml(q.explanation)}</p>` : ""}
+            </div>
+          `
+            : ""
+        }
+
+        <div class="row-between" style="padding-top: 6px; border-top: 1px solid var(--border);">
+          <button
+            type="button"
+            id="script-quiz-prev-btn"
+            class="btn"
+            ${activeIdx === 0 ? "disabled" : ""}
+          >
+            ← Previous
+          </button>
+          <button
+            type="button"
+            id="script-quiz-next-btn"
+            class="btn btn-secondary"
+            ${activeIdx >= totalCount - 1 ? "disabled" : ""}
+          >
+            Next Question →
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  panel.querySelector("#script-quiz-retry-btn")?.addEventListener("click", () => {
+    scriptQuizState = createScriptQuizSession(sub);
+    renderScriptQuizTab(panel, course, sub, ctx, container, onRefreshView);
+  });
+
+  panel.querySelector("#script-quiz-next-sub-btn")?.addEventListener("click", () => {
+    if (nextSub) {
+      activeSubLessonId = nextSub.id;
+      activeScriptSubTab = "learn";
+      scriptQuizState = createScriptQuizSession(nextSub);
+      renderRoadmap(container, ctx);
+    }
+  });
+
+  panel.querySelector("#script-quiz-finish-course-btn")?.addEventListener("click", () => {
+    activeSubLessonId = null;
+    renderRoadmap(container, ctx);
+  });
+
+  panel.querySelectorAll("[data-script-quiz-step]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      session.activeIndex = Number(btn.getAttribute("data-script-quiz-step"));
+      renderScriptQuizTab(panel, course, sub, ctx, container, onRefreshView);
+    });
+  });
+
+  panel.querySelector("#script-quiz-prev-btn")?.addEventListener("click", () => {
+    if (session.activeIndex > 0) {
+      session.activeIndex -= 1;
+      renderScriptQuizTab(panel, course, sub, ctx, container, onRefreshView);
+    }
+  });
+
+  panel.querySelector("#script-quiz-next-btn")?.addEventListener("click", () => {
+    if (session.activeIndex < totalCount - 1) {
+      session.activeIndex += 1;
+      renderScriptQuizTab(panel, course, sub, ctx, container, onRefreshView);
+    }
+  });
+
+  panel.querySelectorAll("[data-script-quiz-opt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (current.graded) return;
+      const optIdx = Number(btn.getAttribute("data-script-quiz-opt"));
+      const chosen = q.options?.[optIdx];
+      current.selectedOption = chosen;
+      current.graded = true;
+      current.isCorrect = chosen === q.answer;
+
+      const nextCtx = finalizeIfAllAnswered(ctx);
+      if (nextCtx === null) return;
+      if (session.completed && onRefreshView) {
+        onRefreshView(nextCtx);
+      } else {
+        renderScriptQuizTab(panel, course, sub, nextCtx, container, onRefreshView);
+      }
+    });
+  });
+}
+
+function renderSubLessonStudio(container, ctx, course, sub) {
+  ensureSubLessonSession(sub);
+  const state = ctx?.state || {};
+  const progress = state.lessons?.[sub.id] || {};
+  const isCompleted = Boolean(progress.completed);
+  const bestScore = typeof progress.quizBestScore === "number" ? progress.quizBestScore : null;
+  const subLessons = Array.isArray(course.subLessons) ? course.subLessons : [];
+  const items = Array.isArray(sub.items) ? sub.items : [];
+  const quizItems = Array.isArray(sub.quiz) ? sub.quiz : [];
+
+  container.innerHTML = `
+    <div
+      class="stack"
+      data-kotopad-view="roadmap"
+      data-kotopad-lesson-id=""
+      data-kotopad-script-course="${escapeHtml(course.id)}"
+      data-kotopad-sublesson-id="${escapeHtml(sub.id)}"
+    >
+      <header class="card stack-sm">
+        <div class="row-between">
+          <div class="row-wrap">
+            <button type="button" id="sublesson-back-course-btn" class="btn btn-ghost">
+              ← Back to ${escapeHtml(course.title || "Course")}
+            </button>
+            <button type="button" id="sublesson-back-roadmap-btn" class="btn btn-ghost">
+              ← Back to Roadmap
+            </button>
+          </div>
+
+          <div class="row-wrap">
+            ${isCompleted ? `<span class="badge badge-success">✓ Completed</span>` : ""}
+            ${bestScore !== null ? `<span class="badge badge-warning">Best Quiz: ${bestScore}%</span>` : ""}
+          </div>
+        </div>
+
+        <div class="stack-sm" style="gap: 6px;">
+          <div class="row-wrap">
+            <span class="badge badge-primary">
+              ${escapeHtml(course.title || "")} · Lesson ${sub.order} / ${subLessons.length}
+            </span>
+          </div>
+          <div class="jp-lg" style="color: var(--primary);">
+            ${escapeHtml(sub.japaneseTitle || "")}
+          </div>
+          <h2 class="card-title" style="font-size: clamp(1.3rem, 2.3vw, 1.65rem);">
+            ${escapeHtml(sub.title || "")}
+          </h2>
+          ${sub.summary ? `<p class="card-subtitle">${escapeHtml(sub.summary)}</p>` : ""}
+        </div>
+      </header>
+
+      <nav class="sub-tabs" role="tablist" aria-label="Sub-lesson sections">
+        <button
+          type="button"
+          role="tab"
+          class="sub-tab ${activeScriptSubTab === "learn" ? "active" : ""}"
+          aria-selected="${activeScriptSubTab === "learn" ? "true" : "false"}"
+          data-script-sub-tab="learn"
+        >
+          Learn &amp; Listen (${items.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="sub-tab ${activeScriptSubTab === "quiz" ? "active" : ""}"
+          aria-selected="${activeScriptSubTab === "quiz" ? "true" : "false"}"
+          data-script-sub-tab="quiz"
+        >
+          Sub-Lesson Quiz (${quizItems.length})
+        </button>
+      </nav>
+
+      <div id="sublesson-studio-panel"></div>
+    </div>
+  `;
+
+  container.querySelector("#sublesson-back-course-btn")?.addEventListener("click", () => {
+    activeSubLessonId = null;
+    renderRoadmap(container, ctx);
+  });
+
+  container.querySelector("#sublesson-back-roadmap-btn")?.addEventListener("click", () => {
+    activeScriptCourseId = null;
+    activeSubLessonId = null;
+    selectedTrack = "scripts";
+    renderRoadmap(container, ctx);
+  });
+
+  container.querySelectorAll("[data-script-sub-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextTab = btn.getAttribute("data-script-sub-tab");
+      if (nextTab === "learn" || nextTab === "quiz") {
+        activeScriptSubTab = nextTab;
+        renderSubLessonStudio(container, ctx, course, sub);
+      }
+    });
+  });
+
+  const panel = container.querySelector("#sublesson-studio-panel");
+  if (!panel) return;
+
+  if (activeScriptSubTab === "learn") {
+    renderScriptLearnTab(panel, sub, ctx, () => {
+      activeScriptSubTab = "quiz";
+      renderSubLessonStudio(container, ctx, course, sub);
+    });
+  } else {
+    renderScriptQuizTab(panel, course, sub, ctx, container, (updatedCtx) => {
+      renderRoadmap(container, updatedCtx);
+    });
+  }
+}
+
 export function renderRoadmap(container, ctx) {
   if (!container) return;
   renderGeneration += 1;
@@ -1034,9 +1838,30 @@ export function renderRoadmap(container, ctx) {
     const lessons = Array.isArray(ctx?.allLessons) ? ctx.allLessons : [];
     const lesson = lessons.find((l) => Number(l.id) === Number(activeId));
     if (lesson) {
+      activeScriptCourseId = null;
+      activeSubLessonId = null;
       renderLessonStudio(container, ctx, lesson);
       return;
     }
+  }
+
+  if (activeScriptCourseId) {
+    const course = SCRIPT_COURSES.find((c) => c.id === activeScriptCourseId);
+    if (course) {
+      selectedTrack = "scripts";
+      if (activeSubLessonId) {
+        const sub = (course.subLessons || []).find((s) => s.id === activeSubLessonId);
+        if (sub) {
+          renderSubLessonStudio(container, ctx, course, sub);
+          return;
+        }
+        activeSubLessonId = null;
+      }
+      renderScriptCourseStudio(container, ctx, course);
+      return;
+    }
+    activeScriptCourseId = null;
+    activeSubLessonId = null;
   }
 
   renderDashboard(container, ctx);
