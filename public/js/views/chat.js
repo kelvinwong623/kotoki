@@ -1,11 +1,29 @@
 import { ROLEPLAY_SCENARIOS } from "../data/roleplay.js";
 import {
+  NATURAL_PHRASE_PACKS,
+  LOCAL_CONVERSATION_SCENARIOS,
+} from "../data/natural-japanese.js";
+import {
   speakJapanese,
   formatJapanese,
   stripFurigana,
   escapeHtml,
 } from "../audio.js";
-import { addXP, updateSettings } from "../state.js";
+import {
+  addXP,
+  updateSettings,
+  addCustomCard,
+  getCustomCards,
+} from "../state.js";
+
+const ALL_SCENARIOS = [...ROLEPLAY_SCENARIOS, ...LOCAL_CONVERSATION_SCENARIOS];
+const ALL_LOCAL_PHRASES = NATURAL_PHRASE_PACKS.flatMap((pack) =>
+  Array.isArray(pack.phrases) ? pack.phrases : []
+);
+const TOTAL_LOCAL_PHRASES = ALL_LOCAL_PHRASES.length;
+
+const FURIGANA_READING_PATTERN =
+  /([\u4E00-\u9FFF々ヶヵ〇]+|[ぁ-んァ-ヶーa-zA-Z0-9０-９]+)\[([^\]]+)\]/g;
 
 const PROVIDER_DEFAULT_MODELS = {
   gemini: "gemini-2.5-flash",
@@ -13,15 +31,22 @@ const PROVIDER_DEFAULT_MODELS = {
 };
 
 const chatState = {
-  mode: "guided", // 'guided' | 'ai'
-  selectedScenarioId: ROLEPLAY_SCENARIOS[0]?.id || "rp-01",
+  mode: "guided", // 'guided' | 'local_phrasing' | 'ai'
+  scenarioFilter: "all", // 'all' | 'textbook' | 'local'
+  selectedScenarioId: ALL_SCENARIOS[0]?.id || "rp-01",
   showTranslation: true,
   sessions: {}, // { [scenarioId]: { turnIndex, messages, completed, xpAwarded, draft } }
   completedScenarios: new Set(),
   lastAutoSpokenKey: null,
+  isListeningGuided: false,
+
+  // Local Phrasing Studio state
+  selectedPackId: NATURAL_PHRASE_PACKS[0]?.id || "nat-greetings",
+  practicedPhrases: new Set(),
 
   // Live AI Sensei state
   aiLessonId: 1,
+  aiStyle: "polite", // 'polite' | 'natural'
   aiMessages: [],
   aiDraft: "",
   aiLoading: false,
@@ -30,9 +55,48 @@ const chatState = {
 };
 
 let msgCounter = 0;
+let activeRecognition = null;
+
 function nextMsgId() {
   msgCounter += 1;
   return `msg-${msgCounter}`;
+}
+
+function stopActiveRecognition() {
+  if (activeRecognition) {
+    try {
+      activeRecognition.onresult = null;
+      activeRecognition.onerror = null;
+      activeRecognition.onend = null;
+      activeRecognition.abort();
+    } catch (_) {
+      // Ignore abort errors from browser SpeechRecognition
+    }
+    activeRecognition = null;
+  }
+  chatState.isListeningGuided = false;
+}
+
+function getSpeechRecognitionCtor() {
+  if (typeof window === "undefined") return null;
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+
+function extractKanaReading(text) {
+  if (text === null || text === undefined) return "";
+  return String(text).replace(FURIGANA_READING_PATTERN, "$2").trim();
+}
+
+function isPhraseSavedInDeck(phrase, customCards) {
+  const targetJp = stripFurigana(phrase?.naturalJp || "").trim();
+  if (!targetJp) return false;
+  return (Array.isArray(customCards) ? customCards : []).some(
+    (card) => stripFurigana(card?.jp || "").trim() === targetJp
+  );
+}
+
+function findLocalPhraseById(phraseId) {
+  return ALL_LOCAL_PHRASES.find((p) => p.id === phraseId) || null;
 }
 
 function katakanaToHiragana(str) {
@@ -67,9 +131,27 @@ function matchesExpectedKeywords(userText, expectedKeywords = []) {
   });
 }
 
+function getFilteredScenarios(filter = chatState.scenarioFilter) {
+  if (filter === "textbook") {
+    return ALL_SCENARIOS.filter((s) => s.style !== "local");
+  }
+  if (filter === "local") {
+    return ALL_SCENARIOS.filter((s) => s.style === "local");
+  }
+  return ALL_SCENARIOS;
+}
+
 function getScenarioById(id) {
   return (
-    ROLEPLAY_SCENARIOS.find((s) => s.id === id) || ROLEPLAY_SCENARIOS[0] || null
+    ALL_SCENARIOS.find((s) => s.id === id) || ALL_SCENARIOS[0] || null
+  );
+}
+
+function getPackById(id) {
+  return (
+    NATURAL_PHRASE_PACKS.find((p) => p.id === id) ||
+    NATURAL_PHRASE_PACKS[0] ||
+    null
   );
 }
 
@@ -176,14 +258,29 @@ async function callLiveAiProvider({
   apiKey,
   model,
   lessonId,
+  aiStyle,
   allLessons,
   history,
 }) {
   const lessonContext = buildLessonContextPrompt(lessonId, allLessons);
+  const isNaturalLocal = aiStyle === "natural";
+  const styleInstructions = isNaturalLocal
+    ? [
+        "Conversational Style: Natural Local Tokyo Japanese.",
+        "Respond like an authentic everyday Tokyo speaker rather than a stiff textbook.",
+        "Weave in natural aizuchi reactions (へえ〜、たしかに、なるほど、めっちゃ), everyday spoken contractions (〜てる, 〜ちゃう, 〜なきゃ, 〜とく, 〜って), and friendly softeners (〜んですよね, 〜かなと思って, ちょっと…), matching the selected lesson vocabulary when helpful.",
+        "In your English feedback, compliment natural phrasing or suggest one realistic local contraction/expression the learner can try next.",
+      ].join(" ")
+    : [
+        "Conversational Style: Polite Textbook (Desu/Masu).",
+        "Reply in clear, well-structured polite Japanese (です・ます form) suited for this lesson level.",
+        "In your English feedback, gently coach grammar particles and polite verb/adjective endings.",
+      ].join(" ");
+
   const systemPrompt = [
     "You are KotoPad Sensei, a warm, encouraging Japanese tutor.",
     lessonContext,
-    "Reply naturally in Japanese appropriate for this lesson level.",
+    styleInstructions,
     "Annotate kanji words using inline furigana brackets like 漢字[かんじ] (for example: 私[わたし]は学生[がくせい]です).",
     "Return ONLY valid JSON with these exact keys:",
     '{ "jp": "<Japanese reply with 漢字[かんじ] furigana>", "romaji": "<natural romaji>", "en": "<natural English translation>", "feedback": "<1-2 concise sentences of friendly English coaching on the learner\'s Japanese>" }',
@@ -240,7 +337,13 @@ async function callLiveAiProvider({
     if (contents.length === 0 && role !== "user") {
       contents.push({
         role: "user",
-        parts: [{ text: `Start a Japanese practice conversation at Lesson ${lessonId} level.` }],
+        parts: [
+          {
+            text: `Start a Japanese practice conversation at Lesson ${lessonId} level in ${
+              isNaturalLocal ? "natural local Tokyo style" : "polite textbook style"
+            }.`,
+          },
+        ],
       });
     }
     contents.push({ role, parts: [{ text }] });
@@ -285,6 +388,14 @@ export function renderChat(container, ctx) {
   const apiKey = (settings.apiKey || "").trim();
 
   const renderGuidedMode = () => {
+    const filteredScenarios = getFilteredScenarios(chatState.scenarioFilter);
+    if (
+      filteredScenarios.length > 0 &&
+      !filteredScenarios.some((s) => s.id === chatState.selectedScenarioId)
+    ) {
+      chatState.selectedScenarioId = filteredScenarios[0].id;
+    }
+
     const scenario = getScenarioById(chatState.selectedScenarioId);
     const session = ensureScenarioSession(scenario);
     if (!scenario || !session) {
@@ -305,20 +416,28 @@ export function renderChat(container, ctx) {
       speakJapanese(lastBotMsg.jp, { rate: 1.0 });
     }
 
-    const currentScenarioIndex = ROLEPLAY_SCENARIOS.findIndex(
+    const cycleList =
+      filteredScenarios.length > 1 ? filteredScenarios : ALL_SCENARIOS;
+    const currentScenarioIndex = cycleList.findIndex(
       (s) => s.id === scenario.id
     );
     const nextScenario =
-      ROLEPLAY_SCENARIOS[(currentScenarioIndex + 1) % ROLEPLAY_SCENARIOS.length];
+      cycleList[
+        ((currentScenarioIndex === -1 ? 0 : currentScenarioIndex) + 1) %
+          cycleList.length
+      ];
 
-    const scenarioCardsHtml = ROLEPLAY_SCENARIOS.map((sc) => {
-      const isSelected = sc.id === scenario.id;
-      const isDone = chatState.completedScenarios.has(sc.id);
-      return `
+    const scenarioCardsHtml = filteredScenarios
+      .map((sc) => {
+        const isSelected = sc.id === scenario.id;
+        const isDone = chatState.completedScenarios.has(sc.id);
+        const isLocal = sc.style === "local";
+        return `
         <button
           type="button"
           class="card card--interactive stack-sm"
           data-scenario-id="${escapeHtml(sc.id)}"
+          aria-pressed="${isSelected}"
           style="text-align: left; padding: 14px; ${
             isSelected
               ? "border-color: var(--primary); background: var(--primary-soft);"
@@ -327,8 +446,12 @@ export function renderChat(container, ctx) {
         >
           <div class="row-between" style="gap: 6px;">
             <span class="badge badge-primary">Lesson ${escapeHtml(sc.lesson)}</span>
-            <div class="row" style="gap: 6px;">
-              <span class="badge">${escapeHtml(sc.level)}</span>
+            <div class="row-wrap" style="gap: 6px;">
+              ${
+                isLocal
+                  ? `<span class="badge badge-accent">🗣️ Local Talk</span>`
+                  : `<span class="badge">${escapeHtml(sc.level)}</span>`
+              }
               ${isDone ? `<span class="badge badge-success">Done ✓</span>` : ""}
             </div>
           </div>
@@ -337,7 +460,8 @@ export function renderChat(container, ctx) {
           <div class="text-muted" style="font-size: 0.8rem;">${escapeHtml(sc.setting)}</div>
         </button>
       `;
-    }).join("");
+      })
+      .join("");
 
     const messagesHtml = session.messages
       .map((msg) => {
@@ -348,17 +472,17 @@ export function renderChat(container, ctx) {
                 <div class="row-between" style="gap: 8px;">
                   <span class="dialogue-speaker">${escapeHtml(msg.speaker)}</span>
                   <div class="row" style="gap: 6px;">
-                    <button type="button" class="btn btn-secondary btn-sm" data-speak-id="${escapeHtml(msg.id)}" data-rate="1.0" style="min-height: 36px; padding: 4px 10px;">
+                    <button type="button" class="btn btn-secondary btn-sm" data-speak-id="${escapeHtml(msg.id)}" data-rate="1.0" style="padding: 6px 12px;">
                       🔊 1.0x
                     </button>
-                    <button type="button" class="btn btn-sm" data-speak-id="${escapeHtml(msg.id)}" data-rate="0.7" style="min-height: 36px; padding: 4px 10px;">
+                    <button type="button" class="btn btn-sm" data-speak-id="${escapeHtml(msg.id)}" data-rate="0.7" style="padding: 6px 12px;">
                       🐢 0.7x
                     </button>
                   </div>
                 </div>
                 <div class="jp-md">${formatJapanese(msg.jp, { showFurigana })}</div>
                 ${
-                  msg.romaji
+                  showRomaji && msg.romaji
                     ? `<div class="romaji">${escapeHtml(msg.romaji)}</div>`
                     : ""
                 }
@@ -378,7 +502,7 @@ export function renderChat(container, ctx) {
               <div class="msg-bubble msg-bubble--user stack-sm" style="gap: 4px;">
                 <div class="jp-md">${escapeHtml(msg.text)}</div>
                 ${
-                  msg.romaji
+                  showRomaji && msg.romaji
                     ? `<div class="romaji" style="color: rgba(255,255,255,0.85);">${escapeHtml(msg.romaji)}</div>`
                     : ""
                 }
@@ -447,11 +571,39 @@ export function renderChat(container, ctx) {
         <section class="card stack-sm">
           <div class="row-between">
             <div>
-              <h2 class="card-title">Choose a Roleplay Scenario (8 Offline Scenarios)</h2>
-              <p class="card-subtitle">Practice realistic conversations matched to KotoPad lessons with instant coaching.</p>
+              <h2 class="card-title">Choose a Roleplay Scenario (${ALL_SCENARIOS.length} Offline Scenarios)</h2>
+              <p class="card-subtitle">Practice structured textbook scenes and real Tokyo local conversations with instant coaching.</p>
             </div>
-            <span class="badge badge-success">${chatState.completedScenarios.size} / ${ROLEPLAY_SCENARIOS.length} Completed</span>
+            <span class="badge badge-success">${chatState.completedScenarios.size} / ${ALL_SCENARIOS.length} Completed</span>
           </div>
+
+          <div class="row-wrap" role="group" aria-label="Filter roleplay scenarios" style="gap: 8px;">
+            <button
+              type="button"
+              class="pill-btn ${chatState.scenarioFilter === "all" ? "active" : ""}"
+              data-scenario-filter="all"
+              aria-pressed="${chatState.scenarioFilter === "all"}"
+            >
+              All (${ALL_SCENARIOS.length})
+            </button>
+            <button
+              type="button"
+              class="pill-btn ${chatState.scenarioFilter === "textbook" ? "active" : ""}"
+              data-scenario-filter="textbook"
+              aria-pressed="${chatState.scenarioFilter === "textbook"}"
+            >
+              Textbook (${ROLEPLAY_SCENARIOS.length})
+            </button>
+            <button
+              type="button"
+              class="pill-btn ${chatState.scenarioFilter === "local" ? "active" : ""}"
+              data-scenario-filter="local"
+              aria-pressed="${chatState.scenarioFilter === "local"}"
+            >
+              🗣️ Local Talk (${LOCAL_CONVERSATION_SCENARIOS.length})
+            </button>
+          </div>
+
           <div class="lesson-grid" style="grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px;">
             ${scenarioCardsHtml}
           </div>
@@ -463,7 +615,11 @@ export function renderChat(container, ctx) {
             <div>
               <div class="row-wrap" style="gap: 8px; margin-bottom: 4px;">
                 <span class="badge badge-primary">Lesson ${escapeHtml(scenario.lesson)}</span>
-                <span class="badge">${escapeHtml(scenario.level)}</span>
+                ${
+                  scenario.style === "local"
+                    ? `<span class="badge badge-accent">🗣️ Local Talk</span>`
+                    : `<span class="badge">${escapeHtml(scenario.level)}</span>`
+                }
                 <span class="badge">
                   ${
                     session.completed
@@ -522,21 +678,247 @@ export function renderChat(container, ctx) {
 
               ${quickChipsHtml}
 
-              <form id="guided-chat-form" class="chat-input-bar">
+              <form id="guided-chat-form" class="chat-input-bar" style="flex-wrap: wrap;">
                 <label class="sr-only" for="guided-chat-input">Type your Japanese or romaji reply</label>
                 <input
                   id="guided-chat-input"
                   type="text"
                   class="form-input"
+                  style="flex: 1 1 200px; min-width: 0;"
                   placeholder="Type your reply in Japanese or romaji..."
                   value="${escapeHtml(session.draft || "")}"
                 />
+                <button
+                  type="button"
+                  class="btn ${chatState.isListeningGuided ? "btn-accent" : "btn-secondary"}"
+                  id="btn-guided-speak"
+                  aria-pressed="${chatState.isListeningGuided}"
+                  aria-label="Speak Japanese (ja-JP)"
+                >
+                  ${chatState.isListeningGuided ? "🔴 Listening…" : "🎤 Speak (ja-JP)"}
+                </button>
                 <button type="submit" class="btn btn-primary">Send</button>
               </form>
             `
                 : ""
             }
           </div>
+        </section>
+      </div>
+    `;
+  };
+
+  const renderLocalPhrasingMode = () => {
+    const pack = getPackById(chatState.selectedPackId);
+    if (!pack) {
+      return `<div class="card"><p>No local phrase packs available.</p></div>`;
+    }
+
+    const customCards = getCustomCards();
+    const savedTotalCount = ALL_LOCAL_PHRASES.filter((p) =>
+      isPhraseSavedInDeck(p, customCards)
+    ).length;
+
+    const packButtonsHtml = NATURAL_PHRASE_PACKS.map((pk) => {
+      const isSelected = pk.id === pack.id;
+      const pkPhrases = Array.isArray(pk.phrases) ? pk.phrases : [];
+      const practicedInPack = pkPhrases.filter((p) =>
+        chatState.practicedPhrases.has(p.id)
+      ).length;
+
+      return `
+        <button
+          type="button"
+          class="card card--interactive stack-sm"
+          data-pack-id="${escapeHtml(pk.id)}"
+          aria-pressed="${isSelected}"
+          style="text-align: left; padding: 14px; ${
+            isSelected
+              ? "border-color: var(--primary); background: var(--primary-soft);"
+              : ""
+          }"
+        >
+          <div class="row-between" style="gap: 6px;">
+            <span class="badge badge-accent">${escapeHtml(pk.badge)}</span>
+            <div class="row" style="gap: 6px;">
+              <span class="badge">${pkPhrases.length} phrases</span>
+              ${
+                practicedInPack === pkPhrases.length && pkPhrases.length > 0
+                  ? `<span class="badge badge-success">Done ✓</span>`
+                  : ""
+              }
+            </div>
+          </div>
+          <div class="card-title" style="font-size: 0.98rem;">${escapeHtml(pk.title)}</div>
+          <div class="text-muted" style="font-size: 0.82rem;">${escapeHtml(pk.subtitle)}</div>
+        </button>
+      `;
+    }).join("");
+
+    const phrases = Array.isArray(pack.phrases) ? pack.phrases : [];
+    const phraseCardsHtml = phrases
+      .map((p, idx) => {
+        const isSaved = isPhraseSavedInDeck(p, customCards);
+        const isPracticed = chatState.practicedPhrases.has(p.id);
+
+        return `
+          <article class="card phrase-compare stack-sm" data-phrase-id="${escapeHtml(p.id)}">
+            <div class="row-between" style="gap: 8px; grid-column: 1 / -1;">
+              <div class="row-wrap" style="gap: 8px;">
+                <span class="badge badge-primary">#${idx + 1}</span>
+                ${
+                  p.situation
+                    ? `<span class="text-muted" style="font-size: 0.88rem; font-weight: 600;">${escapeHtml(p.situation)}</span>`
+                    : ""
+                }
+              </div>
+              ${
+                isPracticed
+                  ? `<span class="badge badge-success">Practiced ✓</span>`
+                  : ""
+              }
+            </div>
+
+            <div class="grid-2" style="gap: 12px; grid-column: 1 / -1;">
+              <div class="card-muted stack-sm phrase-col phrase-col--textbook" style="gap: 8px;">
+                <div class="row-between" style="gap: 8px;">
+                  <span class="badge">🤖 Textbook / Formal</span>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    data-phrase-speak="${escapeHtml(p.id)}"
+                    data-variant="textbook"
+                    data-rate="1.0"
+                    aria-label="Listen to textbook phrase at normal speed"
+                  >
+                    🔊 1.0x
+                  </button>
+                </div>
+                <div class="jp-md">${formatJapanese(p.textbookJp, { showFurigana })}</div>
+                ${
+                  showRomaji && p.textbookRomaji
+                    ? `<div class="romaji">${escapeHtml(p.textbookRomaji)}</div>`
+                    : ""
+                }
+              </div>
+
+              <div
+                class="card-muted stack-sm phrase-col phrase-col--local"
+                style="gap: 8px; border-color: var(--accent); background: var(--accent-soft);"
+              >
+                <div class="row-between" style="gap: 8px;">
+                  <div class="row-wrap" style="gap: 6px;">
+                    <span class="badge badge-accent">🗣️ How Locals Say It</span>
+                    <span class="badge badge-primary">${escapeHtml(p.register)}</span>
+                  </div>
+                  <div class="row" style="gap: 6px;">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      data-phrase-speak="${escapeHtml(p.id)}"
+                      data-variant="natural"
+                      data-rate="1.0"
+                      aria-label="Listen to local phrase at normal speed"
+                    >
+                      🔊 1.0x
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-phrase-speak="${escapeHtml(p.id)}"
+                      data-variant="natural"
+                      data-rate="0.7"
+                      aria-label="Listen to local phrase slowly"
+                    >
+                      🐢 0.7x
+                    </button>
+                  </div>
+                </div>
+                <div class="jp-md">${formatJapanese(p.naturalJp, { showFurigana })}</div>
+                ${
+                  showRomaji && p.naturalRomaji
+                    ? `<div class="romaji">${escapeHtml(p.naturalRomaji)}</div>`
+                    : ""
+                }
+              </div>
+            </div>
+
+            <div class="stack-sm" style="gap: 8px; grid-column: 1 / -1;">
+              <div style="font-size: 0.98rem;">
+                <strong>English Meaning:</strong> ${escapeHtml(p.en)}
+              </div>
+
+              <div class="grammar-box" style="padding: 10px 14px;">
+                <strong style="font-size: 0.85rem; color: var(--primary);">Why Locals Say It:</strong>
+                <span style="font-size: 0.9rem;">${escapeHtml(p.whyLocalsSayIt)}</span>
+              </div>
+
+              <div
+                class="card-muted"
+                style="padding: 10px 14px; border-left: 4px solid var(--warning); background: var(--warning-soft);"
+              >
+                <strong style="font-size: 0.85rem; color: var(--warning);">Watch Out:</strong>
+                <span style="font-size: 0.9rem;">${escapeHtml(p.watchOut)}</span>
+              </div>
+
+              <div class="row-wrap" style="gap: 10px; padding-top: 2px;">
+                <button
+                  type="button"
+                  class="btn btn-sm ${isSaved ? "btn-success" : "btn-secondary"}"
+                  data-save-phrase="${escapeHtml(p.id)}"
+                  aria-pressed="${isSaved}"
+                >
+                  ${isSaved ? "✓ Saved in My Deck" : "+ Save to My Deck"}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm ${isPracticed ? "btn-success" : "btn-primary"}"
+                  data-shadow-phrase="${escapeHtml(p.id)}"
+                  aria-pressed="${isPracticed}"
+                >
+                  ${isPracticed ? "✓ Practiced (+5 XP)" : "🎙 Shadow & Practice"}
+                </button>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="stack">
+        <section class="card stack-sm">
+          <div class="row-between">
+            <div>
+              <h2 class="card-title">How Locals Actually Talk (${TOTAL_LOCAL_PHRASES} Natural Phrases)</h2>
+              <p class="card-subtitle">
+                Compare formal textbook phrasing side-by-side with everyday Tokyo speech across ${NATURAL_PHRASE_PACKS.length} practical packs.
+              </p>
+            </div>
+            <div class="row-wrap" style="gap: 6px;">
+              <span class="badge badge-success">${chatState.practicedPhrases.size} / ${TOTAL_LOCAL_PHRASES} Practiced</span>
+              <span class="badge badge-primary">${savedTotalCount} Saved to Deck</span>
+            </div>
+          </div>
+
+          <div class="lesson-grid" style="grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px;">
+            ${packButtonsHtml}
+          </div>
+        </section>
+
+        <section class="stack-sm">
+          <div class="card-muted row-between" style="padding: 14px 18px;">
+            <div>
+              <div class="row-wrap" style="gap: 8px; margin-bottom: 4px;">
+                <span class="badge badge-accent">${escapeHtml(pack.badge)}</span>
+                <span class="badge">${phrases.length} Phrases</span>
+              </div>
+              <h3 class="card-title">${escapeHtml(pack.title)}</h3>
+              <p class="card-subtitle">${escapeHtml(pack.subtitle)}</p>
+            </div>
+          </div>
+
+          ${phraseCardsHtml}
         </section>
       </div>
     `;
@@ -582,7 +964,7 @@ export function renderChat(container, ctx) {
             <div class="card-muted stack-sm">
               <h3 class="card-title" style="font-size: 1rem;">Prefer Offline Practice?</h3>
               <p class="text-muted" style="margin: 0; font-size: 0.92rem;">
-                You can practice all 8 multi-turn roleplay scenarios in <strong>Guided Scenario Coach</strong> without any internet connection or API key.
+                You can practice all ${ALL_SCENARIOS.length} multi-turn roleplay scenarios and ${TOTAL_LOCAL_PHRASES} local phrasing comparisons offline without any API key.
               </p>
               <div class="row-wrap">
                 <button type="button" class="btn btn-secondary" id="btn-switch-guided">Switch to Offline Guided Coach</button>
@@ -613,7 +995,11 @@ export function renderChat(container, ctx) {
         <div class="card-muted stack-sm">
           <p class="card-title" style="font-size: 1rem;">Ready to chat with AI Sensei!</p>
           <p class="card-subtitle" style="margin: 0;">
-            Pick a target lesson level above and say hello in Japanese or romaji (e.g., <code>こんにちは！日本語を勉強しています。</code>) or tap <strong>Start Conversation</strong>.
+            Pick a target lesson level and conversational style above, then say hello in Japanese or romaji (e.g., <code>${
+              chatState.aiStyle === "natural"
+                ? "おつかれさま！今日、自然な日本語で話そう！"
+                : "こんにちは！日本語を勉強しています。"
+            }</code>) or tap <strong>Start Conversation</strong>.
           </p>
           <div class="row-wrap">
             <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-starter">👋 Start Conversation for Me</button>
@@ -631,22 +1017,24 @@ export function renderChat(container, ctx) {
                   </div>
                 `;
               }
+              const styleTag =
+                m.style === "natural" ? "Local Talk" : "Polite Textbook";
               return `
                 <div class="msg-row msg-row--bot">
                   <div class="msg-bubble msg-bubble--bot stack-sm" style="gap: 6px;">
                     <div class="row-between" style="gap: 8px;">
-                      <span class="dialogue-speaker">AI Sensei (Lesson ${escapeHtml(m.lessonId || chatState.aiLessonId)})</span>
+                      <span class="dialogue-speaker">AI Sensei (Lesson ${escapeHtml(m.lessonId || chatState.aiLessonId)} • ${escapeHtml(styleTag)})</span>
                       <div class="row" style="gap: 6px;">
-                        <button type="button" class="btn btn-secondary btn-sm" data-ai-speak="${escapeHtml(m.id)}" data-rate="1.0" style="min-height: 36px; padding: 4px 10px;">
+                        <button type="button" class="btn btn-secondary btn-sm" data-ai-speak="${escapeHtml(m.id)}" data-rate="1.0" style="padding: 6px 12px;">
                           🔊 1.0x
                         </button>
-                        <button type="button" class="btn btn-sm" data-ai-speak="${escapeHtml(m.id)}" data-rate="0.7" style="min-height: 36px; padding: 4px 10px;">
+                        <button type="button" class="btn btn-sm" data-ai-speak="${escapeHtml(m.id)}" data-rate="0.7" style="padding: 6px 12px;">
                           🐢 0.7x
                         </button>
                       </div>
                     </div>
                     <div class="jp-md">${formatJapanese(m.jp, { showFurigana })}</div>
-                    ${m.romaji ? `<div class="romaji">${escapeHtml(m.romaji)}</div>` : ""}
+                    ${showRomaji && m.romaji ? `<div class="romaji">${escapeHtml(m.romaji)}</div>` : ""}
                     ${
                       chatState.showTranslation && m.en
                         ? `<div class="text-muted" style="font-size: 0.88rem; border-top: 1px solid var(--border); padding-top: 6px;">${escapeHtml(m.en)}</div>`
@@ -670,6 +1058,9 @@ export function renderChat(container, ctx) {
             <div class="row-wrap" style="gap: 8px; margin-bottom: 4px;">
               <span class="badge badge-primary">${apiProvider === "openai" ? "OpenAI" : "Google Gemini"}</span>
               <span class="badge">${escapeHtml(apiModel)}</span>
+              <span class="badge ${chatState.aiStyle === "natural" ? "badge-accent" : ""}">
+                ${chatState.aiStyle === "natural" ? "🗣️ Natural Local Japanese" : "🤖 Polite Textbook"}
+              </span>
             </div>
             <h2 class="card-title">Live AI Sensei Chat</h2>
           </div>
@@ -683,11 +1074,39 @@ export function renderChat(container, ctx) {
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="ai-lesson-select">Target Lesson Level (1–23)</label>
-          <select id="ai-lesson-select" class="form-select">
-            ${lessonOptions}
-          </select>
+        <div class="grid-2" style="gap: 12px; align-items: end;">
+          <div class="form-group">
+            <label class="form-label" for="ai-lesson-select">Target Lesson Level (1–23)</label>
+            <select id="ai-lesson-select" class="form-select">
+              ${lessonOptions}
+            </select>
+          </div>
+
+          <div class="form-group">
+            <span class="form-label" id="ai-style-label">Conversational Style</span>
+            <div class="seg-tabs" role="tablist" aria-labelledby="ai-style-label" style="width: 100%;">
+              <button
+                type="button"
+                role="tab"
+                class="seg-tab ${chatState.aiStyle === "polite" ? "active" : ""}"
+                data-ai-style="polite"
+                aria-selected="${chatState.aiStyle === "polite"}"
+                style="flex: 1;"
+              >
+                🤖 Polite Textbook
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="seg-tab ${chatState.aiStyle === "natural" ? "active" : ""}"
+                data-ai-style="natural"
+                aria-selected="${chatState.aiStyle === "natural"}"
+                style="flex: 1;"
+              >
+                🗣️ Natural Local Japanese
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="chat-layout">
@@ -711,7 +1130,11 @@ export function renderChat(container, ctx) {
               id="ai-chat-input"
               type="text"
               class="form-input"
-              placeholder="Write in Japanese or romaji..."
+              placeholder="${
+                chatState.aiStyle === "natural"
+                  ? "Write in casual/local Japanese or romaji..."
+                  : "Write in Japanese or romaji..."
+              }"
               value="${escapeHtml(chatState.aiDraft)}"
               ${chatState.aiLoading ? "disabled" : ""}
             />
@@ -724,40 +1147,75 @@ export function renderChat(container, ctx) {
     `;
   };
 
+  let activeBodyHtml = "";
+  if (chatState.mode === "local_phrasing") {
+    activeBodyHtml = renderLocalPhrasingMode();
+  } else if (chatState.mode === "ai") {
+    activeBodyHtml = renderLiveAiMode();
+  } else {
+    activeBodyHtml = renderGuidedMode();
+  }
+
   container.innerHTML = `
     <div class="stack">
       <div class="row-between">
         <div>
           <h2 class="card-title" style="font-size: 1.25rem;">Sensei Bot Conversation Studio</h2>
-          <p class="card-subtitle">Practice speaking &amp; typing in realistic scenes offline or with your own AI key.</p>
+          <p class="card-subtitle">Practice structured roleplays, compare textbook vs. local Tokyo speech, or chat with your own AI key.</p>
         </div>
 
         <div class="seg-tabs" role="tablist" aria-label="Sensei Bot Mode">
-          <button type="button" class="seg-tab ${chatState.mode === "guided" ? "active" : ""}" data-chat-mode="guided">
-            Guided Scenario Coach (Offline)
+          <button
+            type="button"
+            role="tab"
+            class="seg-tab ${chatState.mode === "guided" ? "active" : ""}"
+            data-chat-mode="guided"
+            aria-selected="${chatState.mode === "guided"}"
+          >
+            Guided Scenarios (${ALL_SCENARIOS.length})
           </button>
-          <button type="button" class="seg-tab ${chatState.mode === "ai" ? "active" : ""}" data-chat-mode="ai">
+          <button
+            type="button"
+            role="tab"
+            class="seg-tab ${chatState.mode === "local_phrasing" ? "active" : ""}"
+            data-chat-mode="local_phrasing"
+            aria-selected="${chatState.mode === "local_phrasing"}"
+          >
+            Local Phrasing (${TOTAL_LOCAL_PHRASES})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="seg-tab ${chatState.mode === "ai" ? "active" : ""}"
+            data-chat-mode="ai"
+            aria-selected="${chatState.mode === "ai"}"
+          >
             Live AI Sensei (BYOK)
           </button>
         </div>
       </div>
 
-      ${chatState.mode === "guided" ? renderGuidedMode() : renderLiveAiMode()}
+      ${activeBodyHtml}
     </div>
   `;
 
   // Auto-scroll active chat message feed to bottom
-  const activeFeed = container.querySelector(
-    chatState.mode === "guided" ? "#guided-chat-messages" : "#ai-chat-messages"
-  );
-  if (activeFeed) {
-    activeFeed.scrollTop = activeFeed.scrollHeight;
+  if (chatState.mode === "guided" || chatState.mode === "ai") {
+    const activeFeed = container.querySelector(
+      chatState.mode === "guided" ? "#guided-chat-messages" : "#ai-chat-messages"
+    );
+    if (activeFeed) {
+      activeFeed.scrollTop = activeFeed.scrollHeight;
+    }
   }
 
   // Mode switcher
   container.querySelectorAll("[data-chat-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const nextMode = btn.dataset.chatMode === "ai" ? "ai" : "guided";
+      stopActiveRecognition();
+      const rawMode = btn.dataset.chatMode;
+      const nextMode =
+        rawMode === "ai" || rawMode === "local_phrasing" ? rawMode : "guided";
       chatState.mode = nextMode;
       renderChat(container, ctx);
     });
@@ -767,8 +1225,28 @@ export function renderChat(container, ctx) {
     const scenario = getScenarioById(chatState.selectedScenarioId);
     const session = ensureScenarioSession(scenario);
 
+    container.querySelectorAll("[data-scenario-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        stopActiveRecognition();
+        const nextFilter = btn.dataset.scenarioFilter;
+        chatState.scenarioFilter =
+          nextFilter === "textbook" || nextFilter === "local"
+            ? nextFilter
+            : "all";
+        const nextList = getFilteredScenarios(chatState.scenarioFilter);
+        if (
+          nextList.length > 0 &&
+          !nextList.some((s) => s.id === chatState.selectedScenarioId)
+        ) {
+          chatState.selectedScenarioId = nextList[0].id;
+        }
+        renderChat(container, ctx);
+      });
+    });
+
     container.querySelectorAll("[data-scenario-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        stopActiveRecognition();
         chatState.selectedScenarioId = btn.dataset.scenarioId;
         renderChat(container, ctx);
       });
@@ -780,16 +1258,19 @@ export function renderChat(container, ctx) {
     });
 
     container.querySelector("#btn-restart-scenario")?.addEventListener("click", () => {
+      stopActiveRecognition();
       resetScenarioSession(scenario);
       renderChat(container, ctx);
     });
 
     container.querySelector("#btn-replay-scenario")?.addEventListener("click", () => {
+      stopActiveRecognition();
       resetScenarioSession(scenario);
       renderChat(container, ctx);
     });
 
     container.querySelector("#btn-next-scenario")?.addEventListener("click", (e) => {
+      stopActiveRecognition();
       const nextId = e.currentTarget.dataset.nextId;
       if (nextId) {
         chatState.selectedScenarioId = nextId;
@@ -858,6 +1339,7 @@ export function renderChat(container, ctx) {
 
     container.querySelectorAll("[data-quick-reply]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        stopActiveRecognition();
         const idx = Number(btn.dataset.quickReply);
         const turn = scenario.turns[session.turnIndex];
         const qr = turn?.quickReplies?.[idx];
@@ -874,8 +1356,113 @@ export function renderChat(container, ctx) {
       });
     }
 
+    container.querySelector("#btn-guided-speak")?.addEventListener("click", () => {
+      if (chatState.isListeningGuided) {
+        stopActiveRecognition();
+        renderChat(container, ctx);
+        return;
+      }
+
+      const SpeechRecognitionCtor = getSpeechRecognitionCtor();
+      if (!SpeechRecognitionCtor) {
+        ctx?.showToast?.(
+          "Voice input requires Chrome or Safari Speech Recognition; use typing or chips anytime!",
+          "warning"
+        );
+        return;
+      }
+
+      try {
+        window.speechSynthesis?.cancel?.();
+        stopActiveRecognition();
+
+        const targetScenarioId = scenario.id;
+        const recognition = new SpeechRecognitionCtor();
+        recognition.lang = "ja-JP";
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        recognition.continuous = false;
+
+        activeRecognition = recognition;
+        chatState.isListeningGuided = true;
+        renderChat(container, ctx);
+
+        recognition.onresult = (event) => {
+          const transcript = String(
+            event?.results?.[0]?.[0]?.transcript || ""
+          ).trim();
+          activeRecognition = null;
+          chatState.isListeningGuided = false;
+
+          if (
+            chatState.mode !== "guided" ||
+            chatState.selectedScenarioId !== targetScenarioId
+          ) {
+            return;
+          }
+
+          if (!transcript) {
+            ctx?.showToast?.(
+              "Didn't catch Japanese speech—try again or use typing/chips.",
+              "warning"
+            );
+            renderChat(container, ctx);
+            return;
+          }
+
+          const inputEl = container.querySelector("#guided-chat-input");
+          if (inputEl) {
+            inputEl.value = transcript;
+          }
+          session.draft = transcript;
+          submitUserTurn(transcript);
+        };
+
+        recognition.onerror = (event) => {
+          activeRecognition = null;
+          chatState.isListeningGuided = false;
+          const code = event?.error || "";
+          if (code === "not-allowed" || code === "service-not-allowed") {
+            ctx?.showToast?.(
+              "Microphone permission denied. Enable mic access or use typing/chips.",
+              "warning"
+            );
+          } else if (code === "no-speech") {
+            ctx?.showToast?.(
+              "No Japanese speech detected. Tap Speak (ja-JP) and try again!",
+              "warning"
+            );
+          } else if (code !== "aborted") {
+            ctx?.showToast?.(
+              "Voice input unavailable right now; use typing or chips anytime!",
+              "warning"
+            );
+          }
+          renderChat(container, ctx);
+        };
+
+        recognition.onend = () => {
+          if (activeRecognition === recognition) {
+            activeRecognition = null;
+            chatState.isListeningGuided = false;
+            renderChat(container, ctx);
+          }
+        };
+
+        recognition.start();
+      } catch (_) {
+        stopActiveRecognition();
+        ctx?.showToast?.(
+          "Voice input requires Chrome or Safari Speech Recognition; use typing or chips anytime!",
+          "warning"
+        );
+        renderChat(container, ctx);
+      }
+    });
+
     container.querySelector("#guided-chat-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
+      stopActiveRecognition();
       const val = guidedInput?.value.trim() || "";
       if (!val) {
         ctx?.showToast?.("Type a reply or tap a quick-reply chip.", "warning");
@@ -883,6 +1470,100 @@ export function renderChat(container, ctx) {
         return;
       }
       submitUserTurn(val);
+    });
+  } else if (chatState.mode === "local_phrasing") {
+    // Local Phrasing Studio handlers
+    container.querySelectorAll("[data-pack-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        chatState.selectedPackId = btn.dataset.packId;
+        renderChat(container, ctx);
+      });
+    });
+
+    container.querySelectorAll("[data-phrase-speak]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const phrase = findLocalPhraseById(btn.dataset.phraseSpeak);
+        if (!phrase) return;
+        const rate = Number(btn.dataset.rate) || 1.0;
+        const text =
+          btn.dataset.variant === "textbook"
+            ? phrase.textbookJp
+            : phrase.naturalJp;
+        const ok = speakJapanese(text, { rate });
+        if (!ok) {
+          ctx?.showToast?.("Speech synthesis is unavailable in this browser.", "warning");
+        }
+      });
+    });
+
+    container.querySelectorAll("[data-save-phrase]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const phrase = findLocalPhraseById(btn.dataset.savePhrase);
+        if (!phrase) return;
+
+        const existingCards = getCustomCards();
+        if (isPhraseSavedInDeck(phrase, existingCards)) {
+          ctx?.showToast?.("Already saved in My Deck!", "info");
+          return;
+        }
+
+        const jpClean = stripFurigana(phrase.naturalJp).trim();
+        const kanaReading = extractKanaReading(phrase.naturalJp);
+
+        addCustomCard({
+          jp: jpClean,
+          reading: kanaReading !== jpClean ? kanaReading : "",
+          romaji: phrase.naturalRomaji || "",
+          en: phrase.en || "",
+          lesson: "Local Talk",
+          notes: phrase.whyLocalsSayIt || "",
+        });
+        addXP(5, "local_phrase_save");
+        ctx?.showToast?.("Saved to My Deck! +5 XP earned!", "success");
+
+        const prevY = typeof window !== "undefined" ? window.scrollY : 0;
+        renderChat(container, ctx);
+        if (typeof window !== "undefined") {
+          window.scrollTo(0, prevY);
+        }
+      });
+    });
+
+    container.querySelectorAll("[data-shadow-phrase]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const phrase = findLocalPhraseById(btn.dataset.shadowPhrase);
+        if (!phrase) return;
+
+        const spoke = speakJapanese(phrase.naturalJp, { rate: 1.0 });
+        const firstPractice = !chatState.practicedPhrases.has(phrase.id);
+        if (firstPractice) {
+          chatState.practicedPhrases.add(phrase.id);
+          addXP(5, "shadow_practice");
+        }
+
+        const cleanLocal = stripFurigana(phrase.naturalJp).trim();
+        if (firstPractice) {
+          ctx?.showToast?.(
+            spoke
+              ? `🔊 Repeat aloud: ${cleanLocal} (+5 XP)`
+              : `Practiced: ${cleanLocal} (+5 XP)`,
+            "success"
+          );
+        } else {
+          ctx?.showToast?.(
+            spoke
+              ? `🔊 Shadow aloud: ${cleanLocal}`
+              : `Repeat aloud: ${cleanLocal}`,
+            "info"
+          );
+        }
+
+        const prevY = typeof window !== "undefined" ? window.scrollY : 0;
+        renderChat(container, ctx);
+        if (typeof window !== "undefined") {
+          window.scrollTo(0, prevY);
+        }
+      });
     });
   } else {
     // Live AI Mode handlers
@@ -944,6 +1625,17 @@ export function renderChat(container, ctx) {
       chatState.aiLessonId = Number(e.target.value) || 1;
     });
 
+    container.querySelectorAll("[data-ai-style]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextStyle =
+          btn.dataset.aiStyle === "natural" ? "natural" : "polite";
+        if (nextStyle !== chatState.aiStyle) {
+          chatState.aiStyle = nextStyle;
+          renderChat(container, ctx);
+        }
+      });
+    });
+
     container.querySelector("#btn-ai-toggle-en")?.addEventListener("click", () => {
       chatState.showTranslation = !chatState.showTranslation;
       renderChat(container, ctx);
@@ -992,11 +1684,13 @@ export function renderChat(container, ctx) {
       renderChat(container, ctx);
 
       try {
+        const activeStyle = chatState.aiStyle;
         const reply = await callLiveAiProvider({
           provider: apiProvider,
           apiKey,
           model: apiModel,
           lessonId: chatState.aiLessonId,
+          aiStyle: activeStyle,
           allLessons: ctx?.allLessons,
           history: chatState.aiMessages,
         });
@@ -1006,6 +1700,7 @@ export function renderChat(container, ctx) {
           id: msgId,
           role: "bot",
           lessonId: chatState.aiLessonId,
+          style: activeStyle,
           raw: reply.raw,
           jp: reply.jp,
           romaji: reply.romaji,
@@ -1028,7 +1723,11 @@ export function renderChat(container, ctx) {
     };
 
     container.querySelector("#btn-ai-starter")?.addEventListener("click", () => {
-      sendAiTurn("こんにちは！よろしくお願いします。");
+      const starterMsg =
+        chatState.aiStyle === "natural"
+          ? "おつかれさまです！今日、自然な日本語で話しましょう！"
+          : "こんにちは！よろしくお願いします。";
+      sendAiTurn(starterMsg);
     });
 
     container.querySelector("#ai-chat-form")?.addEventListener("submit", (e) => {
