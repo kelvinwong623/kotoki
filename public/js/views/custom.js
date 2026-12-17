@@ -1147,7 +1147,7 @@ function probeLanAvailability(container, rootEl, renderToken) {
   checkLanApiAvailable()
     .then((available) => {
       lastLanProbeAt = Date.now();
-      if (renderToken === currentRenderToken && rootEl?.parentNode === container) {
+      if (container.querySelector("#lan-server-badge")) {
         updateLanBadgeInPlace(container, available);
       }
     })
@@ -1363,6 +1363,7 @@ export function renderCustom(container, ctx) {
       googleSignInBtn.textContent = "Connecting Google...";
       try {
         const nextStatus = await signInWithGoogle();
+        googleBusy = false;
         ctx?.showToast?.("Signed in with Google & synced!", "success");
         if (isViewStillActive()) {
           rerender(container, ctx, {
@@ -1378,6 +1379,7 @@ export function renderCustom(container, ctx) {
           });
         }
       } catch (err) {
+        googleBusy = false;
         ctx?.showToast?.(err?.message || "Google sign-in failed.", "error");
         if (isViewStillActive()) {
           rerender(container, ctx);
@@ -1397,6 +1399,7 @@ export function renderCustom(container, ctx) {
       cloudSyncNowBtn.textContent = "Syncing...";
       try {
         const nextStatus = await syncCloudNow();
+        googleBusy = false;
         ctx?.showToast?.("Cloud progress synced!", "success");
         if (isViewStillActive()) {
           rerender(container, ctx, {
@@ -1404,6 +1407,7 @@ export function renderCustom(container, ctx) {
           });
         }
       } catch (err) {
+        googleBusy = false;
         ctx?.showToast?.(err?.message || "Cloud sync failed.", "error");
         if (isViewStillActive()) {
           rerender(container, ctx);
@@ -1422,6 +1426,7 @@ export function renderCustom(container, ctx) {
       cloudSignOutBtn.disabled = true;
       try {
         await signOutGoogle();
+        googleBusy = false;
         ctx?.showToast?.("Signed out of Google Cloud.", "success");
         if (isViewStillActive()) {
           rerender(container, ctx, {
@@ -1429,6 +1434,7 @@ export function renderCustom(container, ctx) {
           });
         }
       } catch (err) {
+        googleBusy = false;
         ctx?.showToast?.(err?.message || "Sign out failed.", "error");
         if (isViewStillActive()) {
           rerender(container, ctx);
@@ -1487,6 +1493,7 @@ export function renderCustom(container, ctx) {
       }
       try {
         const nextStatus = await connectLanProfile(email, displayName);
+        lanBusy = false;
         lastLanProbeAt = Date.now();
         ctx?.showToast?.("Connected Home Wi-Fi Profile & synced!", "success");
         if (isViewStillActive()) {
@@ -1501,6 +1508,7 @@ export function renderCustom(container, ctx) {
           });
         }
       } catch (err) {
+        lanBusy = false;
         ctx?.showToast?.(err?.message || "Failed to connect Home Wi-Fi Profile.", "error");
         if (isViewStillActive()) {
           rerender(container, ctx);
@@ -1520,6 +1528,7 @@ export function renderCustom(container, ctx) {
       lanSyncNowBtn.textContent = "Syncing...";
       try {
         const nextStatus = await syncLanNow();
+        lanBusy = false;
         lastLanProbeAt = Date.now();
         ctx?.showToast?.("Home Wi-Fi sync complete!", "success");
         if (isViewStillActive()) {
@@ -1528,6 +1537,7 @@ export function renderCustom(container, ctx) {
           });
         }
       } catch (err) {
+        lanBusy = false;
         ctx?.showToast?.(err?.message || "Home Wi-Fi sync failed.", "error");
         if (isViewStillActive()) {
           rerender(container, ctx);
