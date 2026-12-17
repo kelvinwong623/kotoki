@@ -1,14 +1,16 @@
-const CACHE_NAME = "kotopad-v3";
+const CACHE_NAME = "kotoki-v1";
 
 const PRECACHE_ASSETS = [
   "/",
   "/index.html",
+  "/tutor.html",
   "/manifest.webmanifest",
   "/css/styles.css",
   "/icons/icon-180.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/js/app.js",
+  "/js/tutor.js",
   "/js/state.js",
   "/js/cloud-sync.js",
   "/js/audio.js",

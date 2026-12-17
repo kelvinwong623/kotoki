@@ -1,4 +1,4 @@
-// KotoPad — Track II Curriculum (Elementary / JLPT N4 Progression, Lessons 13–23)
+// Kotoki — Track II Curriculum (Elementary / JLPT N4 Progression, Lessons 13–23)
 // 100% original explanations, examples, vocabulary, and drills.
 
 export const TRACK2_LESSONS = [

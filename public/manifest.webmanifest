@@ -1,13 +1,19 @@
 {
   "id": "/",
-  "name": "KotoPad — Japanese Study Studio",
-  "short_name": "KotoPad",
+  "name": "Kotoki — Japanese Study Studio",
+  "short_name": "Kotoki",
   "description": "Interactive beginner-to-elementary Japanese companion PWA for Web, iPad, and Android.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#FAF7F2",
   "theme_color": "#2B4C7E",
+  "shortcuts": [
+    {
+      "name": "AI Sensei Tutor",
+      "url": "/tutor.html"
+    }
+  ],
   "icons": [
     {
       "src": "/icons/icon-192.png",

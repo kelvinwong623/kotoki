@@ -398,7 +398,7 @@ export function renderFlashcards(container, ctx) {
   };
 
   container.innerHTML = `
-    <div class="stack-lg" data-kotopad-view="flashcards">
+    <div class="stack-lg" data-kotoki-view="flashcards">
       <section class="card stack-sm">
         <div class="row-between">
           <div style="flex: 1 1 250px;">

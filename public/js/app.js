@@ -347,7 +347,7 @@ function initApp() {
   startAutoSync((status) => {
     currentState = getState();
     syncHeaderUI(currentState);
-    const nextKey = `${status?.mode || ""}|${status?.connected ? 1 : 0}|${status?.lastSyncedAt || ""}|${status?.lanAvailable ? 1 : 0}`;
+    const nextKey = `${status?.mode || ""}|${status?.connected ? 1 : 0}|${status?.syncing ? 1 : 0}|${status?.lastSyncedAt || ""}|${status?.lanAvailable ? 1 : 0}`;
     const changed = nextKey !== lastSyncKey;
     lastSyncKey = nextKey;
     if (changed && currentRoute === "custom") {

@@ -1,4 +1,4 @@
-// KotoPad — Natural Conversational Japanese ("How Locals Actually Talk")
+// Kotoki — Natural Conversational Japanese ("How Locals Actually Talk")
 // 100% original phrase comparisons (6 packs x 6 = 36 phrases) and 6 multi-turn local conversation scenarios (24 turns).
 
 export const NATURAL_PHRASE_PACKS = [

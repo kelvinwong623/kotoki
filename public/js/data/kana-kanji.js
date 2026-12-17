@@ -1,5 +1,5 @@
 /**
- * KotoPad Core Character Data
+ * Kotoki Core Character Data
  * 100% original mnemonics, stroke guidance, and examples for Hiragana, Katakana,
  * Dakuten/Handakuten, and 60 Starter Kanji.
  */

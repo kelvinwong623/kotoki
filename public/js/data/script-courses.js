@@ -1,5 +1,5 @@
 /**
- * KotoPad — Structured Script Courses
+ * Kotoki — Structured Script Courses
  * 100% original Hiragana, Katakana, and Kanji mastery courses across 20 sub-lessons.
  */
 

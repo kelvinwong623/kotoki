@@ -1,5 +1,5 @@
 /**
- * KotoPad — Curriculum Track 1 (JLPT N5 Foundations I)
+ * Kotoki — Curriculum Track 1 (JLPT N5 Foundations I)
  * 100% original beginner Japanese lessons, grammar notes, vocabulary, and interactive quizzes.
  */
 
@@ -47,7 +47,7 @@ export const TRACK1_LESSONS = [
         pattern: "Statement + か",
         summary: "Turn any polite statement into a question simply by adding か at the end.",
         explanation: "Japanese does not flip word order to form a question. Keep the exact same sentence structure and attach か at the very end—か already acts like a spoken question mark, so traditional Japanese ends with 。 (or ? in casual messages). Reply with はい、そうです (Yes, that is right) or いいえ、ちがいます (No, that is not right).",
-        tip: "Practice rising intonation on か by recording short self-check clips in Voice Memos beside KotoPad in iPad Split View.",
+        tip: "Practice rising intonation on か by recording short self-check clips in Voice Memos beside Kotoki in iPad Split View.",
         examples: [
           {
             jp: "山田[やまだ]さんは大学生[だいがくせい]ですか。",
@@ -97,7 +97,7 @@ export const TRACK1_LESSONS = [
         pattern: "Number + 時 (じ) / 分 (ふん・ぷん)",
         summary: "Ask for the time with 何時 (なんじ) ですか and state hours, half-hours, and minutes.",
         explanation: "Count 1–10 as いち、に、さん、よん/し、ご、ろく、なな/しち、はち、きゅう/く、じゅう. To tell the hour, attach 時 (じ), watching three irregular readings: 4 o'clock is よじ, 7 o'clock is しちじ, and 9 o'clock is くじ. Add 半 (はん) for half past, and place 午前 (ごぜん, AM) or 午後 (ごご, PM) before the hour. Minutes alternate between ふん and ぷん (for example, ごふん = 5 min, じゅっぷん = 10 min).",
-        tip: "Use Apple Pencil in the KotoPad scratchpad to write out 4時 (よじ), 7時 (しちじ), and 9時 (くじ) three times so those irregular hours stick.",
+        tip: "Use Apple Pencil in the Kotoki scratchpad to write out 4時 (よじ), 7時 (しちじ), and 9時 (くじ) three times so those irregular hours stick.",
         examples: [
           {
             jp: "今[いま]、午前[ごぜん]九時[くじ]です。",

@@ -196,7 +196,7 @@ async function setupFirebaseRuntime() {
   } else if (initializedConfigKey === nextConfigKey || !initializedConfigKey) {
     firebaseApp = appMod.getApp();
   } else {
-    const appName = `kotopad-${cfg.projectId.trim()}`;
+    const appName = `kotoki-${cfg.projectId.trim()}`;
     firebaseApp =
       existingApps.find((app) => app.name === appName) || appMod.initializeApp(cfg, appName);
   }

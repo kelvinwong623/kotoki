@@ -242,12 +242,12 @@ function renderDashboard(container, ctx) {
     `;
 
   container.innerHTML = `
-    <div class="stack-lg" data-kotopad-view="roadmap" data-kotopad-lesson-id="">
+    <div class="stack-lg" data-kotoki-view="roadmap" data-kotoki-lesson-id="">
       <section class="card">
         <div class="row-between" style="align-items: flex-start;">
           <div class="stack-sm" style="flex: 1 1 320px;">
             <div class="row-wrap">
-              <span class="badge badge-primary">KotoPad Curriculum</span>
+              <span class="badge badge-primary">Kotoki Curriculum</span>
               <span class="badge">${completedLessons} / ${totalLessons} Lessons Complete (${progressPct}%)</span>
             </div>
             <h2 class="card-title" style="font-size: clamp(1.25rem, 2.2vw, 1.55rem);">
@@ -1011,7 +1011,7 @@ function renderLessonStudio(container, ctx, lesson) {
   };
 
   container.innerHTML = `
-    <div class="stack" data-kotopad-view="roadmap" data-kotopad-lesson-id="${lesson.id}">
+    <div class="stack" data-kotoki-view="roadmap" data-kotoki-lesson-id="${lesson.id}">
       <header class="card stack-sm">
         <div class="row-between">
           <button type="button" id="lesson-back-btn" class="btn btn-ghost">
@@ -1160,7 +1160,7 @@ function renderScriptCourseStudio(container, ctx, course) {
   const isCourseDone = totalSubs > 0 && doneSubs === totalSubs;
 
   container.innerHTML = `
-    <div class="stack" data-kotopad-view="roadmap" data-kotopad-lesson-id="" data-kotopad-script-course="${escapeHtml(course.id)}">
+    <div class="stack" data-kotoki-view="roadmap" data-kotoki-lesson-id="" data-kotoki-script-course="${escapeHtml(course.id)}">
       <header class="card stack-sm">
         <div class="row-between">
           <button type="button" id="script-course-back-btn" class="btn btn-ghost">
@@ -1729,10 +1729,10 @@ function renderSubLessonStudio(container, ctx, course, sub) {
   container.innerHTML = `
     <div
       class="stack"
-      data-kotopad-view="roadmap"
-      data-kotopad-lesson-id=""
-      data-kotopad-script-course="${escapeHtml(course.id)}"
-      data-kotopad-sublesson-id="${escapeHtml(sub.id)}"
+      data-kotoki-view="roadmap"
+      data-kotoki-lesson-id=""
+      data-kotoki-script-course="${escapeHtml(course.id)}"
+      data-kotoki-sublesson-id="${escapeHtml(sub.id)}"
     >
       <header class="card stack-sm">
         <div class="row-between">

@@ -16,7 +16,7 @@ service cloud.firestore {
     //   - email: string (optional, <= 320 chars; if non-empty and request.auth.token.email exists,
     //                    must match request.auth.token.email case-insensitively, else valid email format)
     //   - updatedAt: number (required, Unix epoch milliseconds, int or float, > 0)
-    //   - state: map (required) containing KotoPad synced learner state:
+    //   - state: map (required) containing Kotoki synced learner state:
     //       - settings: map (optional, <= 30 keys; typed validation for known UI/API settings)
     //       - stats: map (required, hasOnly ['xp', 'streak', 'lastStudyDate', 'bestSpeedScore',
     //                                         'quizzesCompleted', 'reviewsCompleted']):

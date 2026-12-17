@@ -1,4 +1,4 @@
-// KotoPad — Interactive Roleplay Scenarios & Particle Drills
+// Kotoki — Interactive Roleplay Scenarios & Particle Drills
 // 100% original multi-turn scenarios (Lessons 1, 2, 3, 4, 5, 6, 8, 11) and 38 particle drills (Lessons 1–23).
 
 export const ROLEPLAY_SCENARIOS = [

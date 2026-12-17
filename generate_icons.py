@@ -1,4 +1,4 @@
-"""Pure-Python anti-aliased RGBA PNG icon generator for KotoPad (stdlib only)."""
+"""Pure-Python anti-aliased RGBA PNG icon generator for Kotoki (stdlib only)."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def _sd_vseg(x: float, y: float, cx: float, cy: float, half_len: float, radius: 
 
 
 def render_icon(size: int) -> bytes:
-    """Render a size x size RGBA icon buffer for KotoPad using analytical SDF anti-aliasing."""
+    """Render a size x size RGBA icon buffer for Kotoki using analytical SDF anti-aliasing."""
     buf = bytearray(size * size * 4)
     aa = 2.4 / size  # smooth ~1.2px edge transition in [-1, 1] coords
     inv_half = 2.0 / size

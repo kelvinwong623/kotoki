@@ -1,5 +1,5 @@
 /**
- * KotoPad — Graded Readings (Reader Studio)
+ * Kotoki — Graded Readings (Reader Studio)
  * 12 progressive, 100% original beginner Japanese reading passages (Lessons 1–12).
  * Each token carries clean plain Japanese (without furigana bracket markup), reading,
  * romaji, English gloss, part of speech, and a concise grammar note.

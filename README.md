@@ -1,6 +1,6 @@
-# KotoPad (コトパッド)
+# Kotoki (コトキ)
 
-KotoPad is a 100% original, offline-ready, cross-platform Progressive Web App (PWA) for learning Japanese—designed for iPad, iPhone (iOS), Android, and desktop web browsers from one unified codebase.
+Kotoki is a 100% original, offline-ready, cross-platform Progressive Web App (PWA) for learning Japanese—designed for iPad, iPhone (iOS), Android, and desktop web browsers from one unified codebase.
 
 ## Features
 
@@ -8,9 +8,10 @@ KotoPad is a 100% original, offline-ready, cross-platform Progressive Web App (P
   - **Track I (L1–12) & Track II (L13–23):** Original grammar breakdowns, furigana-annotated examples, vocabulary, and interactive quizzes.
   - **Hiragana, Katakana & Kanji Courses:** 3 dedicated courses broken into 20 focused sub-lessons (7 Hiragana, 7 Katakana, 6 Kanji covering all 60 starter kanji) with listen-and-learn cards and 100 sub-lesson quizzes.
 - **Reader Studio & Sentence Breakdown Helper:** 12 graded stories with tap-to-inspect tokens, sequential audio playback, and a client-side Japanese Sentence Breakdown Helper that splits particles, verbs, and vocabulary with phonetic romaji and one-tap saving to My Deck.
-- **Natural Conversational Japanese (Sensei Bot):**
+- **Natural Conversational Japanese (Sensei Bot & Standalone AI Sensei Tutor):**
   - **Local Phrasing (36 phrases):** Side-by-side comparisons of stiff textbook phrasing vs. how locals in Japan actually speak (konbini, contractions, softeners, izakaya, aizuchi), with `ja-JP` shadowing practice.
   - **14 Guided Scenarios (8 Textbook + 6 Local Talk):** Multi-turn conversations with quick-reply chips, optional Japanese voice input (`SpeechRecognition`), and optional Live AI Sensei (BYOK Gemini/OpenAI).
+  - **Kotoki AI Sensei Tutor (`/tutor.html`):** Dedicated distraction-free conversational tutor workspace accessible directly or via the PWA shortcut, featuring step-by-step live AI coaching (or offline lesson dialogues), shared XP/settings sync, furigana/romaji/auto-speak header toggles, and one-tap phrase saving to My Deck.
 - **Spaced Repetition Flashcards (SM-2) & Drills:** 3D flip cards, Conjugation Lab (Guided + 60s Speed Mode), and 38 Particle Drills.
 - **Apple Pencil & Touch Writing Pad:** Pressure-sensitive stroke canvas with guide watermarks, crosshairs, undo/clear, and Kana Quick Quiz.
 - **Profile, Cross-Platform Sync & Custom Deck:** Progress dashboard across all tracks, **Google / Gmail Cloud Sync (Firebase Auth + Cloud Firestore)** for Web/iOS/Android anywhere, instant **Home Wi-Fi Sync** via `server.py`, custom flashcards, lesson notes, and JSON backup/restore.
@@ -26,12 +27,14 @@ kotopad/
 ├── tests/test_app.py          # Automated structural, dataset, MIME, and sync API tests
 └── public/
     ├── index.html             # Responsive Web / iPad / Android PWA shell
-    ├── manifest.webmanifest   # Cross-platform PWA manifest (any + maskable icons)
+    ├── tutor.html             # Standalone Kotoki AI Sensei Tutor page (/tutor.html)
+    ├── manifest.webmanifest   # Cross-platform PWA manifest (any + maskable icons & shortcuts)
     ├── sw.js                  # Offline-first service worker (bypasses /api/*)
     ├── css/styles.css         # "Washi Studio" light/dark responsive theme
     ├── icons/                 # Generated PNG icons
     └── js/
         ├── app.js             # Router, header toggles, auto-sync & portals
+        ├── tutor.js           # Standalone AI Sensei Tutor controller (/tutor.html)
         ├── state.js           # LocalStorage persistence, SM-2 SRS & multi-device merge
         ├── cloud-sync.js      # Firebase Google Sign-In/Firestore + LAN profile sync
         ├── audio.js           # Furigana parser, HTML escaping & ja-JP speech synthesis
@@ -56,13 +59,13 @@ kotopad/
 
 ## Run Locally & Install on Web, iPad (iOS) & Android
 
-KotoPad requires only **Python 3.10+** (zero build tools or npm packages needed to run locally):
+Kotoki requires only **Python 3.10+** (zero build tools or npm packages needed to run locally):
 
 ```bash
 python server.py
 ```
 
-- **Web Browser (PC / Mac):** Open `http://localhost:8765`.
+- **Web Browser (PC / Mac):** Open `http://localhost:8765` (or `http://localhost:8765/tutor.html` for the standalone **Kotoki AI Sensei Tutor**).
 - **iPad & iPhone (iOS Safari):** Open the printed LAN URL (`http://<PC-IP>:8765`) in Safari → **Share** → **Add to Home Screen**.
 - **Android (Chrome):** Open `http://<PC-IP>:8765` (or your HTTPS URL) in Chrome → **Menu (⋮)** → **Install App**.
 

@@ -1,4 +1,4 @@
-"""Comprehensive QA & automated test suite for the KotoPad PWA."""
+"""Comprehensive QA & automated test suite for the Kotoki PWA."""
 
 from __future__ import annotations
 
@@ -412,6 +412,7 @@ class TestProjectStructureAndAssets(unittest.TestCase):
         "generate_icons.py",
         "README.md",
         "public/index.html",
+        "public/tutor.html",
         "public/manifest.webmanifest",
         "public/sw.js",
         "public/css/styles.css",
@@ -419,6 +420,7 @@ class TestProjectStructureAndAssets(unittest.TestCase):
         "public/icons/icon-192.png",
         "public/icons/icon-512.png",
         "public/js/app.js",
+        "public/js/tutor.js",
         "public/js/state.js",
         "public/js/cloud-sync.js",
         "public/js/audio.js",
@@ -482,6 +484,18 @@ class TestProjectStructureAndAssets(unittest.TestCase):
             self.assertTrue(resolved.is_relative_to(PUBLIC_DIR.resolve()))
             self.assertTrue(resolved.is_file(), f"Manifest icon missing in public/: {src}")
             self.assertGreater(resolved.stat().st_size, 0)
+
+        shortcuts = manifest.get("shortcuts", [])
+        if shortcuts:
+            self.assertIsInstance(shortcuts, list)
+            for shortcut in shortcuts:
+                url = shortcut.get("url", "")
+                self.assertTrue(isinstance(url, str) and url.startswith("/"), f"Invalid shortcut URL: {shortcut}")
+                rel = url.split("#", 1)[0].split("?", 1)[0].lstrip("/")
+                if rel:
+                    resolved = (PUBLIC_DIR / rel).resolve()
+                    self.assertTrue(resolved.is_relative_to(PUBLIC_DIR.resolve()))
+                    self.assertTrue(resolved.is_file(), f"Manifest shortcut target missing: {url}")
 
     def test_service_worker_precache_assets_exist(self) -> None:
         sw_text = (PUBLIC_DIR / "sw.js").read_text(encoding="utf-8")
@@ -600,6 +614,64 @@ class TestESModulesAndDOMIntegrity(unittest.TestCase):
                 2,
                 f"Expected route {route!r} in both sidebar and bottom nav in index.html",
             )
+
+    def test_tutor_html_and_es_module_imports(self) -> None:
+        tutor_html_path = PUBLIC_DIR / "tutor.html"
+        tutor_js_path = JS_DIR / "tutor.js"
+
+        tutor_html = tutor_html_path.read_text(encoding="utf-8")
+        parser = ShellHTMLParser()
+        parser.feed(tutor_html)
+        self.assertIn(
+            "/js/tutor.js",
+            parser.module_scripts,
+            "tutor.html must load /js/tutor.js as an ES module",
+        )
+
+        tutor_text = tutor_js_path.read_text(encoding="utf-8")
+        imports, _ = parse_module_imports_exports(tutor_text)
+        self.assertGreater(len(imports), 0, "tutor.js must import shared ES modules")
+
+        for specifier, imported_names in imports:
+            with self.subTest(specifier=specifier):
+                self.assertTrue(
+                    specifier.startswith("./") or specifier.startswith("../"),
+                    f"Expected relative ES module import in public/js/tutor.js, got {specifier!r}",
+                )
+                target = (tutor_js_path.parent / specifier).resolve()
+                self.assertTrue(target.is_relative_to(PUBLIC_DIR.resolve()))
+                self.assertTrue(target.is_file(), f"Missing imported module {specifier} in tutor.js")
+                _, target_exports = parse_module_imports_exports(
+                    target.read_text(encoding="utf-8")
+                )
+                for symbol in imported_names:
+                    self.assertIn(
+                        symbol,
+                        target_exports,
+                        f"tutor.js imports {symbol!r} from {specifier!r}, "
+                        f"but {target.relative_to(ROOT_DIR)} exports only {sorted(target_exports)}",
+                    )
+
+        referenced_shell_ids = {
+            m.group(1)
+            for m in re.finditer(r"document\.getElementById\(\s*['\"]([^'\"]+)['\"]\s*\)", tutor_text)
+        }
+        required_tutor_ids = {
+            "tutor-furigana",
+            "tutor-romaji",
+            "tutor-autospeak",
+            "tutor-theme",
+            "tutor-xp",
+            "tutor-main",
+            "toast-root",
+        }
+        self.assertTrue(
+            required_tutor_ids.issubset(referenced_shell_ids),
+            f"tutor.js missing expected shell ID refs: {sorted(required_tutor_ids - referenced_shell_ids)}",
+        )
+        for dom_id in sorted(referenced_shell_ids | required_tutor_ids):
+            with self.subTest(dom_id=dom_id):
+                self.assertIn(dom_id, parser.ids, f"DOM id {dom_id!r} missing from public/tutor.html")
 
 
 class TestDatasetsAndCopyrightSafety(unittest.TestCase):
@@ -731,7 +803,9 @@ class TestHttpServerAndMimeTypes(unittest.TestCase):
             expected_routes = [
                 ("/", "text/html"),
                 ("/index.html", "text/html"),
+                ("/tutor.html", "text/html"),
                 ("/js/app.js", "application/javascript"),
+                ("/js/tutor.js", "application/javascript"),
                 ("/js/cloud-sync.js", "application/javascript"),
                 ("/js/data/script-courses.js", "application/javascript"),
                 ("/js/data/natural-japanese.js", "application/javascript"),

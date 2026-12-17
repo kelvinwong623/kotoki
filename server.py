@@ -1,4 +1,4 @@
-"""KotoPad local development & LAN Cross-Platform PWA server (Python 3.10+ stdlib)."""
+"""Kotoki local development & LAN Cross-Platform PWA server (Python 3.10+ stdlib)."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _profile_file_for_key(key: str, profiles_dir: Path = PROFILES_DIR) -> Path:
     return target
 
 
-class KotoPadRequestHandler(SimpleHTTPRequestHandler):
+class KotokiRequestHandler(SimpleHTTPRequestHandler):
     """Static file & LAN profile sync handler with explicit MIME types and no-cache headers."""
 
     extensions_map = {
@@ -194,16 +194,19 @@ class KotoPadRequestHandler(SimpleHTTPRequestHandler):
         self._send_json(200, {"ok": True, "updatedAt": updated_at, "key": key})
 
 
-def make_handler(directory: Path | str | None = None) -> Type[KotoPadRequestHandler]:
+KotoPadRequestHandler = KotokiRequestHandler
+
+
+def make_handler(directory: Path | str | None = None) -> Type[KotokiRequestHandler]:
     """Return a request handler class bound to the target static directory."""
     target_dir = str(Path(directory) if directory is not None else PUBLIC_DIR)
 
-    class BoundKotoPadHandler(KotoPadRequestHandler):
+    class BoundKotokiHandler(KotokiRequestHandler):
         def __init__(self, *args, **kwargs):
             kwargs.setdefault("directory", target_dir)
             super().__init__(*args, **kwargs)
 
-    return BoundKotoPadHandler
+    return BoundKotokiHandler
 
 
 def get_lan_ip() -> str:
@@ -225,7 +228,7 @@ def create_server(
     host: str = "0.0.0.0",
     directory: Path | str | None = None,
 ) -> ThreadingHTTPServer:
-    """Create a configured ThreadingHTTPServer serving KotoPad assets."""
+    """Create a configured ThreadingHTTPServer serving Kotoki assets."""
     target_dir = Path(directory) if directory is not None else PUBLIC_DIR
     handler_cls = make_handler(target_dir)
     server = ThreadingHTTPServer((host, port), handler_cls)
@@ -235,7 +238,7 @@ def create_server(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Serve KotoPad PWA over HTTP for desktop Web, iPad Safari, and Android Chrome LAN access."
+        description="Serve Kotoki PWA over HTTP for desktop Web, iPad Safari, and Android Chrome LAN access."
     )
     parser.add_argument("--port", type=int, default=8765, help="Port to listen on (default: 8765)")
     parser.add_argument("--host", default="0.0.0.0", help="Host address to bind (default: 0.0.0.0)")
@@ -246,7 +249,7 @@ def main() -> None:
     actual_port = server.server_address[1]
     lan_ip = get_lan_ip()
 
-    print("KotoPad (コトパッド) server running!")
+    print("Kotoki (コトキ) server running!")
     print(f"  Serving directory                   : {PUBLIC_DIR}")
     print(f"  Web (local desktop) URL             : http://localhost:{actual_port}")
     print(f"  iPad Safari & Android Chrome LAN URL: http://{lan_ip}:{actual_port}")
@@ -256,7 +259,7 @@ def main() -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down KotoPad server...")
+        print("\nShutting down Kotoki server...")
     finally:
         server.shutdown()
         server.server_close()

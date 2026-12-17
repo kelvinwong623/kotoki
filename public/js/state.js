@@ -1,4 +1,5 @@
-const STORAGE_KEY = "kotopad_state_v1";
+const STORAGE_KEY = "kotoki_state_v1";
+const LEGACY_STORAGE_KEY = "kotopad_state_v1";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const VALID_SYNC_MODES = new Set(["local", "firebase", "lan"]);
@@ -233,7 +234,8 @@ function readFromStorage() {
     if (typeof localStorage === "undefined") {
       return createDefaultState();
     }
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const primaryRaw = localStorage.getItem(STORAGE_KEY);
+    const raw = primaryRaw && primaryRaw.trim() ? primaryRaw : localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return createDefaultState();
     return normalizeState(JSON.parse(raw));
   } catch (_) {
@@ -936,18 +938,18 @@ export function importAllData(jsonString) {
     throw new Error(`Invalid JSON backup: ${err.message}`);
   }
   if (!isPlainObject(parsed)) {
-    throw new Error("Invalid KotoPad backup: root value must be an object.");
+    throw new Error("Invalid Kotoki backup: root value must be an object.");
   }
   const knownKeys = ["settings", "stats", "lessons", "srs", "customCards", "lessonNotes", "profile"];
   if (!knownKeys.some((k) => Object.prototype.hasOwnProperty.call(parsed, k))) {
-    throw new Error("Invalid KotoPad backup: missing expected state keys.");
+    throw new Error("Invalid Kotoki backup: missing expected state keys.");
   }
   if (parsed.customCards !== undefined && !Array.isArray(parsed.customCards)) {
-    throw new Error("Invalid KotoPad backup: customCards must be an array.");
+    throw new Error("Invalid Kotoki backup: customCards must be an array.");
   }
   for (const objKey of ["settings", "stats", "lessons", "srs", "lessonNotes", "profile"]) {
     if (parsed[objKey] !== undefined && !isPlainObject(parsed[objKey])) {
-      throw new Error(`Invalid KotoPad backup: ${objKey} must be an object.`);
+      throw new Error(`Invalid Kotoki backup: ${objKey} must be an object.`);
     }
   }
 

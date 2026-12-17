@@ -53,7 +53,6 @@ let googleBusy = false;
 let lanBusy = false;
 let lastLanProbeAt = 0;
 let lanProbeInFlight = false;
-let currentRenderToken = 0;
 
 function formatLocalDateStamp() {
   const d = new Date();
@@ -92,7 +91,7 @@ function getInitials(name, email) {
     const localPart = cleanEmail.split("@")[0] || cleanEmail;
     return localPart.slice(0, 2).toUpperCase();
   }
-  return "KP";
+  return "KT";
 }
 
 function sanitizeAvatarUrl(rawUrl) {
@@ -470,7 +469,7 @@ function renderFirebaseSetupBlock(fbConfig, fbConfigured) {
           <strong>3-Step Free Firebase Spark Setup</strong>
           <ol style="padding-left: 20px; margin: 0;" class="stack-sm">
             <li>Create a free Firebase Spark project and enable <strong>Google</strong> in <em>Authentication → Sign-in method</em>.</li>
-            <li>Create a <strong>Cloud Firestore</strong> database and apply KotoPad's owner-only <code>firestore.rules</code>.</li>
+            <li>Create a <strong>Cloud Firestore</strong> database and apply Kotoki's owner-only <code>firestore.rules</code>.</li>
             <li>Under <em>Authentication → Settings → Authorized domains</em>, add your hosted domain and <code>localhost</code>, then save your Web App config above.</li>
           </ol>
         </div>
@@ -733,7 +732,7 @@ function renderInstallSection() {
       <div>
         <h2 class="card-title">Install Everywhere (All 3 Connected in One)</h2>
         <p class="card-subtitle">
-          Run KotoPad as an offline-ready studio app on desktop, iPad/iPhone, and Android with shared account sync.
+          Run Kotoki as an offline-ready studio app on desktop, iPad/iPhone, and Android with shared account sync.
         </p>
       </div>
 
@@ -744,7 +743,7 @@ function renderInstallSection() {
             <span class="badge badge-primary">Desktop PWA</span>
           </div>
           <p class="text-muted" style="margin: 0; font-size: 0.9rem;">
-            Bookmark KotoPad or click the Chrome / Edge <strong>Install KotoPad</strong> icon in the address bar; the same Google account syncs instantly.
+            Bookmark Kotoki or click the Chrome / Edge <strong>Install Kotoki</strong> icon in the address bar; the same Google account syncs instantly.
           </p>
         </div>
 
@@ -1139,7 +1138,7 @@ function updateLanBadgeInPlace(container, available) {
   }
 }
 
-function probeLanAvailability(container, rootEl, renderToken) {
+function probeLanAvailability(container) {
   if (lanProbeInFlight || Date.now() - lastLanProbeAt < LAN_PROBE_TTL_MS) {
     return;
   }
@@ -1160,7 +1159,6 @@ function probeLanAvailability(container, rootEl, renderToken) {
 }
 
 export function renderCustom(container, ctx) {
-  const renderToken = ++currentRenderToken;
   const lessons = getLessonsList(ctx);
   const state = ctx?.state || {};
   const settings = state.settings || {};
@@ -1227,16 +1225,15 @@ export function renderCustom(container, ctx) {
     </div>
   `;
 
-  const rootEl = container.querySelector('[data-custom-root="true"]');
   const isViewStillActive = () =>
-    renderToken === currentRenderToken && rootEl?.parentNode === container;
+    Boolean(container.querySelector('[data-custom-root="true"]'));
 
   // Avatar image load failure fallback -> clean initials
   container.querySelectorAll('img[data-avatar-img="true"]').forEach((img) => {
     img.addEventListener("error", () => {
       const wrap = img.closest(".profile-avatar");
       if (!wrap) return;
-      const initials = wrap.dataset.initials || "KP";
+      const initials = wrap.dataset.initials || "KT";
       wrap.textContent = initials;
       wrap.setAttribute("aria-hidden", "true");
     });
@@ -1282,7 +1279,7 @@ export function renderCustom(container, ctx) {
 
   // Section 2: Sync probes & handlers
   if (showSection("profile")) {
-    probeLanAvailability(container, rootEl, renderToken);
+    probeLanAvailability(container);
   }
 
   const fbDetails = container.querySelector("#firebase-config-details");
@@ -1463,7 +1460,10 @@ export function renderCustom(container, ctx) {
         );
       } finally {
         if (isViewStillActive()) {
-          recheckLanBtn.disabled = false;
+          const liveRecheckBtn = container.querySelector("#btn-recheck-lan");
+          if (liveRecheckBtn) {
+            liveRecheckBtn.disabled = false;
+          }
         }
       }
     });
@@ -1707,7 +1707,7 @@ export function renderCustom(container, ctx) {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
-        link.download = `kotopad-backup-${formatLocalDateStamp()}.json`;
+        link.download = `kotoki-backup-${formatLocalDateStamp()}.json`;
         document.body.appendChild(link);
         link.click();
         link.remove();
