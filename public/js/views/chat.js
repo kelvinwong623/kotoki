@@ -15,6 +15,10 @@ import {
   addCustomCard,
   getCustomCards,
 } from "../state.js";
+import {
+  renderAlignedMessageHtml,
+  bindAlignedHighlights,
+} from "../phrase-aligner.js";
 
 const ALL_SCENARIOS = [...ROLEPLAY_SCENARIOS, ...LOCAL_CONVERSATION_SCENARIOS];
 const ALL_LOCAL_PHRASES = NATURAL_PHRASE_PACKS.flatMap((pack) =>
@@ -34,7 +38,14 @@ const chatState = {
   mode: "guided", // 'guided' | 'local_phrasing' | 'ai'
   scenarioFilter: "all", // 'all' | 'textbook' | 'local'
   selectedScenarioId: ALL_SCENARIOS[0]?.id || "rp-01",
-  showTranslation: true,
+  showRomaji: false,
+  showTranslation: false,
+  autoAdvance: true,
+  msgRomajiOverrides: new Map(),
+  msgEnOverrides: new Map(),
+  pendingPin: null,
+  autoAdvanceTargetId: null,
+  autoAdvanceSeconds: 0,
   sessions: {}, // { [scenarioId]: { turnIndex, messages, completed, xpAwarded, draft } }
   completedScenarios: new Set(),
   lastAutoSpokenKey: null,
@@ -57,10 +68,72 @@ const chatState = {
 
 let msgCounter = 0;
 let activeRecognition = null;
+let autoAdvanceInterval = null;
+let autoAdvanceTimeout = null;
 
 function nextMsgId() {
   msgCounter += 1;
   return `msg-${msgCounter}`;
+}
+
+function isMsgRomajiOpen(id) {
+  return chatState.msgRomajiOverrides.has(id)
+    ? Boolean(chatState.msgRomajiOverrides.get(id))
+    : chatState.showRomaji;
+}
+
+function isMsgEnOpen(id) {
+  return chatState.msgEnOverrides.has(id)
+    ? Boolean(chatState.msgEnOverrides.get(id))
+    : chatState.showTranslation;
+}
+
+function clearAutoAdvanceTimers() {
+  if (autoAdvanceInterval !== null) {
+    clearInterval(autoAdvanceInterval);
+    autoAdvanceInterval = null;
+  }
+  if (autoAdvanceTimeout !== null) {
+    clearTimeout(autoAdvanceTimeout);
+    autoAdvanceTimeout = null;
+  }
+  chatState.autoAdvanceTargetId = null;
+  chatState.autoAdvanceSeconds = 0;
+}
+
+function renderRevealBarHtml(msg) {
+  if (!msg) return "";
+  const msgRomajiOpen = isMsgRomajiOpen(msg.id);
+  const msgEnOpen = isMsgEnOpen(msg.id);
+  const buttons = [];
+
+  if (msg.romaji) {
+    buttons.push(
+      `<button type="button" class="sensei-reveal-pill ${
+        msgRomajiOpen ? "active" : ""
+      }" data-toggle-msg-romaji="${escapeHtml(
+        msg.id
+      )}" aria-pressed="${msgRomajiOpen}">${
+        msgRomajiOpen ? "Hide Aa Romaji" : "Aa Romaji"
+      }</button>`
+    );
+  }
+
+  if (msg.en) {
+    buttons.push(
+      `<button type="button" class="sensei-reveal-pill ${
+        msgEnOpen ? "active" : ""
+      }" data-toggle-msg-en="${escapeHtml(
+        msg.id
+      )}" aria-pressed="${msgEnOpen}">${
+        msgEnOpen ? "Hide EN English" : "EN English"
+      }</button>`
+    );
+  }
+
+  return buttons.length > 0
+    ? `<div class="sensei-reveal-bar">${buttons.join("")}</div>`
+    : "";
 }
 
 function stopActiveRecognition() {
@@ -184,8 +257,36 @@ function ensureScenarioSession(scenario) {
   return session;
 }
 
+function getNextScenarioFor(scenario, filter = chatState.scenarioFilter) {
+  if (!scenario) return null;
+  const filteredScenarios = getFilteredScenarios(filter);
+  const cycleList =
+    filteredScenarios.length > 1 ? filteredScenarios : ALL_SCENARIOS;
+  const currentScenarioIndex = cycleList.findIndex(
+    (s) => s.id === scenario.id
+  );
+  return (
+    cycleList[
+      ((currentScenarioIndex === -1 ? 0 : currentScenarioIndex) + 1) %
+        cycleList.length
+    ] || null
+  );
+}
+
 function resetScenarioSession(scenario) {
   if (!scenario) return;
+  const existing = chatState.sessions[scenario.id];
+  if (existing && Array.isArray(existing.messages)) {
+    for (const m of existing.messages) {
+      if (m?.id) {
+        chatState.msgRomajiOverrides.delete(m.id);
+        chatState.msgEnOverrides.delete(m.id);
+        if (chatState.pendingPin?.msgId === m.id) {
+          chatState.pendingPin = null;
+        }
+      }
+    }
+  }
   delete chatState.sessions[scenario.id];
   ensureScenarioSession(scenario);
 }
@@ -214,6 +315,34 @@ function buildLessonContextPrompt(lessonId, allLessons) {
     .join("\n");
 }
 
+function normalizeAiSegments(rawSegments) {
+  if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+    return null;
+  }
+  const normalized = [];
+  for (const seg of rawSegments) {
+    if (!seg || typeof seg !== "object") {
+      return null;
+    }
+    const jp = typeof seg.jp === "string" ? seg.jp.trim() : "";
+    if (!jp) {
+      return null;
+    }
+    normalized.push({
+      jp,
+      romaji:
+        typeof seg.romaji === "string"
+          ? seg.romaji.trim()
+          : String(seg.romaji ?? "").trim(),
+      en:
+        typeof seg.en === "string"
+          ? seg.en.trim()
+          : String(seg.en ?? "").trim(),
+    });
+  }
+  return normalized.length > 0 ? normalized : null;
+}
+
 function parseAiReplyPayload(rawText) {
   const text = String(rawText || "").trim();
   if (!text) {
@@ -222,6 +351,7 @@ function parseAiReplyPayload(rawText) {
       romaji: "Sumimasen, mou ichido itte kudasai.",
       en: "Sorry, could you please say that once more?",
       feedback: "Empty response received.",
+      segments: null,
     };
   }
 
@@ -239,6 +369,7 @@ function parseAiReplyPayload(rawText) {
           romaji: String(parsed.romaji || "").trim(),
           en: String(parsed.en || parsed.english || "").trim(),
           feedback: String(parsed.feedback || "").trim(),
+          segments: normalizeAiSegments(parsed.segments),
         };
       }
     }
@@ -251,6 +382,7 @@ function parseAiReplyPayload(rawText) {
     romaji: "",
     en: "",
     feedback: "",
+    segments: null,
   };
 }
 
@@ -297,8 +429,8 @@ async function callLiveAiProvider({
     styleInstructions,
     teachingInstructions,
     "Annotate kanji words using inline furigana brackets like 漢字[かんじ] (for example: 私[わたし]は学生[がくせい]です).",
-    "Return ONLY valid JSON with these exact keys:",
-    '{ "jp": "<Japanese reply with 漢字[かんじ] furigana>", "romaji": "<natural romaji>", "en": "<natural English translation>", "feedback": "<1-2 concise sentences of friendly English coaching on the learner\'s Japanese>" }',
+    "Return ONLY valid JSON with these keys (`segments` is optional, splitting `jp` in order into short phrase/word chunks for word-level alignment):",
+    '{ "jp": "<Japanese reply with 漢字[かんじ] furigana>", "romaji": "<natural romaji>", "en": "<natural English translation>", "feedback": "<1-2 concise sentences of friendly English coaching on the learner\'s Japanese>", "segments": [{ "jp": "<Japanese chunk with furigana>", "romaji": "<romaji chunk>", "en": "<English gloss for this chunk>" }] }',
   ].join("\n\n");
 
   if (provider === "openai") {
@@ -392,15 +524,100 @@ async function callLiveAiProvider({
   return { raw: text, ...parseAiReplyPayload(text) };
 }
 
-export function renderChat(container, ctx) {
+function scheduleAutoAdvance(nextScenario, container, ctx) {
+  clearAutoAdvanceTimers();
+  if (!nextScenario) return;
+  const finishedScenarioId = chatState.selectedScenarioId;
+  chatState.autoAdvanceTargetId = nextScenario.id;
+  chatState.autoAdvanceSeconds = 3;
+
+  autoAdvanceInterval = setInterval(() => {
+    if (
+      !container.isConnected ||
+      !container.querySelector("#guided-chat-messages") ||
+      chatState.mode !== "guided" ||
+      chatState.selectedScenarioId !== finishedScenarioId ||
+      !chatState.autoAdvance
+    ) {
+      clearAutoAdvanceTimers();
+      return;
+    }
+
+    chatState.autoAdvanceSeconds = Math.max(
+      0,
+      chatState.autoAdvanceSeconds - 1
+    );
+    const countdownEl = container.querySelector("#auto-advance-countdown");
+    if (countdownEl) {
+      countdownEl.textContent = String(chatState.autoAdvanceSeconds);
+    }
+    const fillEl = container.querySelector("#auto-advance-fill");
+    if (fillEl) {
+      const pct = Math.max(
+        0,
+        Math.min(100, (chatState.autoAdvanceSeconds / 3) * 100)
+      );
+      fillEl.style.width = `${pct}%`;
+    }
+  }, 1000);
+
+  autoAdvanceTimeout = setTimeout(() => {
+    if (
+      !container.isConnected ||
+      !container.querySelector("#guided-chat-messages") ||
+      chatState.mode !== "guided" ||
+      chatState.selectedScenarioId !== finishedScenarioId ||
+      !chatState.autoAdvance
+    ) {
+      clearAutoAdvanceTimers();
+      return;
+    }
+    clearAutoAdvanceTimers();
+    stopActiveRecognition();
+    chatState.pendingPin = null;
+    chatState.selectedScenarioId = nextScenario.id;
+    renderChat(container, ctx);
+    ctx?.showToast?.(`Starting next scenario: ${nextScenario.title}`, "info");
+  }, 3000);
+}
+
+export function renderChat(container, ctx, options = {}) {
+  const preserveScroll = Boolean(options?.preserveScroll);
+  const feedSelector =
+    chatState.mode === "guided"
+      ? "#guided-chat-messages"
+      : chatState.mode === "ai"
+      ? "#ai-chat-messages"
+      : null;
+  const prevFeed =
+    preserveScroll && feedSelector ? container.querySelector(feedSelector) : null;
+  const prevFeedScrollTop = prevFeed ? prevFeed.scrollTop : 0;
+  const prevWinScrollY =
+    preserveScroll && typeof window !== "undefined" ? window.scrollY : 0;
+
   const settings = ctx?.state?.settings || {};
   const showFurigana = settings.showFurigana !== false;
-  const showRomaji = Boolean(settings.showRomaji);
   const autoSpeak = Boolean(settings.autoSpeak);
   const apiProvider = settings.apiProvider === "openai" ? "openai" : "gemini";
   const apiModel =
     (settings.apiModel || "").trim() || PROVIDER_DEFAULT_MODELS[apiProvider];
   const apiKey = (settings.apiKey || "").trim();
+
+  const rerenderPreservingScroll = () => {
+    renderChat(container, ctx, { preserveScroll: true });
+  };
+
+  const toggleGlobalRomaji = () => {
+    chatState.showRomaji = !chatState.showRomaji;
+    chatState.msgRomajiOverrides.clear();
+    rerenderPreservingScroll();
+  };
+
+  const toggleGlobalTranslation = () => {
+    chatState.showTranslation = !chatState.showTranslation;
+    chatState.msgEnOverrides.clear();
+    rerenderPreservingScroll();
+  };
 
   const renderGuidedMode = () => {
     const filteredScenarios = getFilteredScenarios(chatState.scenarioFilter);
@@ -431,16 +648,17 @@ export function renderChat(container, ctx) {
       speakJapanese(lastBotMsg.jp, { rate: 1.0 });
     }
 
-    const cycleList =
-      filteredScenarios.length > 1 ? filteredScenarios : ALL_SCENARIOS;
-    const currentScenarioIndex = cycleList.findIndex(
-      (s) => s.id === scenario.id
+    const nextScenario = getNextScenarioFor(scenario, chatState.scenarioFilter);
+    const isAutoAdvancing = Boolean(
+      session.completed &&
+        chatState.autoAdvanceTargetId &&
+        nextScenario &&
+        chatState.autoAdvanceTargetId === nextScenario.id
     );
-    const nextScenario =
-      cycleList[
-        ((currentScenarioIndex === -1 ? 0 : currentScenarioIndex) + 1) %
-          cycleList.length
-      ];
+    const autoAdvanceWidthPct = Math.max(
+      0,
+      Math.min(100, (chatState.autoAdvanceSeconds / 3) * 100)
+    );
 
     const scenarioCardsHtml = filteredScenarios
       .map((sc) => {
@@ -481,6 +699,8 @@ export function renderChat(container, ctx) {
     const messagesHtml = session.messages
       .map((msg) => {
         if (msg.role === "bot") {
+          const msgRomajiOpen = isMsgRomajiOpen(msg.id);
+          const msgEnOpen = isMsgEnOpen(msg.id);
           return `
             <div class="msg-row msg-row--bot">
               <div class="msg-bubble msg-bubble--bot stack-sm" style="gap: 6px;">
@@ -495,17 +715,18 @@ export function renderChat(container, ctx) {
                     </button>
                   </div>
                 </div>
-                <div class="jp-md">${formatJapanese(msg.jp, { showFurigana })}</div>
-                ${
-                  showRomaji && msg.romaji
-                    ? `<div class="romaji">${escapeHtml(msg.romaji)}</div>`
-                    : ""
-                }
-                ${
-                  chatState.showTranslation && msg.en
-                    ? `<div class="text-muted" style="font-size: 0.88rem; border-top: 1px solid var(--border); padding-top: 6px;">${escapeHtml(msg.en)}</div>`
-                    : ""
-                }
+                ${renderAlignedMessageHtml({
+                  id: msg.id,
+                  jp: msg.jp,
+                  romaji: msg.romaji || "",
+                  en: msg.en || "",
+                  segments: msg.segments || null,
+                  showFurigana,
+                  showRomaji: msgRomajiOpen,
+                  showEn: msgEnOpen,
+                  extraJpClass: "jp-md",
+                })}
+                ${renderRevealBarHtml(msg)}
               </div>
             </div>
           `;
@@ -517,8 +738,8 @@ export function renderChat(container, ctx) {
               <div class="msg-bubble msg-bubble--user stack-sm" style="gap: 4px;">
                 <div class="jp-md">${escapeHtml(msg.text)}</div>
                 ${
-                  showRomaji && msg.romaji
-                    ? `<div class="romaji" style="color: rgba(255,255,255,0.85);">${escapeHtml(msg.romaji)}</div>`
+                  chatState.showRomaji && msg.romaji
+                    ? `<div class="sensei-romaji">${escapeHtml(msg.romaji)}</div>`
                     : ""
                 }
               </div>
@@ -561,16 +782,24 @@ export function renderChat(container, ctx) {
                   type="button"
                   class="quick-chip"
                   data-quick-reply="${idx}"
-                  title="${escapeHtml(qr.en)}"
+                  ${
+                    chatState.showTranslation && qr.en
+                      ? `title="${escapeHtml(qr.en)}"`
+                      : ""
+                  }
                   style="height: auto; padding: 8px 14px; text-align: left; flex-direction: column; align-items: flex-start; gap: 2px;"
                 >
                   <span class="jp" style="font-size: 0.92rem;">${escapeHtml(qr.jp)}</span>
                   ${
-                    showRomaji && qr.romaji
-                      ? `<span class="romaji" style="font-size: 0.74rem;">${escapeHtml(qr.romaji)}</span>`
+                    chatState.showRomaji && qr.romaji
+                      ? `<span class="sensei-romaji" style="font-size: 0.74rem;">${escapeHtml(qr.romaji)}</span>`
                       : ""
                   }
-                  <span class="text-muted" style="font-size: 0.74rem; font-weight: 500;">${escapeHtml(qr.en)}</span>
+                  ${
+                    chatState.showTranslation && qr.en
+                      ? `<span class="text-muted" style="font-size: 0.74rem; font-weight: 500;">${escapeHtml(qr.en)}</span>`
+                      : ""
+                  }
                 </button>
               `
                 )
@@ -648,9 +877,9 @@ export function renderChat(container, ctx) {
             </div>
 
             <div class="row-wrap">
-              <button type="button" class="pill-btn ${chatState.showTranslation ? "active" : ""}" id="btn-toggle-en" aria-pressed="${chatState.showTranslation}">
-                ${chatState.showTranslation ? "Hide English" : "Show English"}
-              </button>
+              <button type="button" class="pill-btn ${chatState.showRomaji ? "active" : ""}" id="btn-toggle-romaji" aria-pressed="${chatState.showRomaji}">${chatState.showRomaji ? "Aa Hide Romaji" : "Aa Show Romaji"}</button>
+              <button type="button" class="pill-btn ${chatState.showTranslation ? "active" : ""}" id="btn-toggle-en" aria-pressed="${chatState.showTranslation}">${chatState.showTranslation ? "EN Hide English" : "EN Show English"}</button>
+              <button type="button" class="pill-btn ${chatState.autoAdvance ? "active" : ""}" id="btn-toggle-autonext" aria-pressed="${chatState.autoAdvance}">${chatState.autoAdvance ? "⏭ Auto-Next: ON" : "⏸ Auto-Next: OFF"}</button>
               <button type="button" class="btn btn-sm" id="btn-restart-scenario">Restart</button>
             </div>
           </div>
@@ -669,14 +898,35 @@ export function renderChat(container, ctx) {
                   <p style="margin: 0; font-size: 0.92rem;">
                     You completed <strong>${escapeHtml(scenario.title)}</strong> with ${escapeHtml(scenario.persona)}.
                   </p>
-                  <div class="row-wrap">
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-replay-scenario">Replay Scenario</button>
-                    ${
-                      nextScenario && nextScenario.id !== scenario.id
-                        ? `<button type="button" class="btn btn-primary btn-sm" id="btn-next-scenario" data-next-id="${escapeHtml(nextScenario.id)}">Try Next Scenario: ${escapeHtml(nextScenario.title)} →</button>`
-                        : ""
-                    }
-                  </div>
+                  ${
+                    isAutoAdvancing
+                      ? `
+                    <div class="auto-advance-banner" role="status" aria-live="polite">
+                      <div class="auto-advance-header">
+                        <span style="font-size: 0.9rem;">
+                          Next up in <span id="auto-advance-countdown">${chatState.autoAdvanceSeconds}</span>s: <strong>${escapeHtml(nextScenario.title)}</strong>
+                        </span>
+                        <div class="auto-advance-actions">
+                          <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-auto-advance">Stay &amp; Review</button>
+                          <button type="button" class="btn btn-primary btn-sm" id="btn-next-scenario" data-next-id="${escapeHtml(nextScenario.id)}">Go Now →</button>
+                        </div>
+                      </div>
+                      <div class="auto-advance-progress">
+                        <div id="auto-advance-fill" class="auto-advance-fill" style="width: ${autoAdvanceWidthPct}%;"></div>
+                      </div>
+                    </div>
+                  `
+                      : `
+                    <div class="row-wrap">
+                      <button type="button" class="btn btn-secondary btn-sm" id="btn-replay-scenario">Replay Scenario</button>
+                      ${
+                        nextScenario && nextScenario.id !== scenario.id
+                          ? `<button type="button" class="btn btn-primary btn-sm" id="btn-next-scenario" data-next-id="${escapeHtml(nextScenario.id)}">Try Next Scenario: ${escapeHtml(nextScenario.title)} →</button>`
+                          : ""
+                      }
+                    </div>
+                  `
+                  }
                 </div>
               `
                   : ""
@@ -724,6 +974,7 @@ export function renderChat(container, ctx) {
   };
 
   const renderLocalPhrasingMode = () => {
+    const showLocalRomaji = Boolean(settings.showRomaji);
     const pack = getPackById(chatState.selectedPackId);
     if (!pack) {
       return `<div class="card"><p>No local phrase packs available.</p></div>`;
@@ -811,7 +1062,7 @@ export function renderChat(container, ctx) {
                 </div>
                 <div class="jp-md">${formatJapanese(p.textbookJp, { showFurigana })}</div>
                 ${
-                  showRomaji && p.textbookRomaji
+                  showLocalRomaji && p.textbookRomaji
                     ? `<div class="romaji">${escapeHtml(p.textbookRomaji)}</div>`
                     : ""
                 }
@@ -851,7 +1102,7 @@ export function renderChat(container, ctx) {
                 </div>
                 <div class="jp-md">${formatJapanese(p.naturalJp, { showFurigana })}</div>
                 ${
-                  showRomaji && p.naturalRomaji
+                  showLocalRomaji && p.naturalRomaji
                     ? `<div class="romaji">${escapeHtml(p.naturalRomaji)}</div>`
                     : ""
                 }
@@ -1037,6 +1288,8 @@ export function renderChat(container, ctx) {
               }
               const styleTag =
                 m.style === "natural" ? "Local Talk" : "Polite Textbook";
+              const msgRomajiOpen = isMsgRomajiOpen(m.id);
+              const msgEnOpen = isMsgEnOpen(m.id);
               return `
                 <div class="msg-row msg-row--bot">
                   <div class="msg-bubble msg-bubble--bot stack-sm" style="gap: 6px;">
@@ -1051,13 +1304,18 @@ export function renderChat(container, ctx) {
                         </button>
                       </div>
                     </div>
-                    <div class="jp-md">${formatJapanese(m.jp, { showFurigana })}</div>
-                    ${showRomaji && m.romaji ? `<div class="romaji">${escapeHtml(m.romaji)}</div>` : ""}
-                    ${
-                      chatState.showTranslation && m.en
-                        ? `<div class="text-muted" style="font-size: 0.88rem; border-top: 1px solid var(--border); padding-top: 6px;">${escapeHtml(m.en)}</div>`
-                        : ""
-                    }
+                    ${renderAlignedMessageHtml({
+                      id: m.id,
+                      jp: m.jp,
+                      romaji: m.romaji || "",
+                      en: m.en || "",
+                      segments: m.segments || null,
+                      showFurigana,
+                      showRomaji: msgRomajiOpen,
+                      showEn: msgEnOpen,
+                      extraJpClass: "jp-md",
+                    })}
+                    ${renderRevealBarHtml(m)}
                     ${
                       m.feedback
                         ? `<div style="font-size: 0.84rem; color: var(--primary); background: var(--primary-soft); padding: 6px 10px; border-radius: 8px;">💡 ${escapeHtml(m.feedback)}</div>`
@@ -1088,9 +1346,8 @@ export function renderChat(container, ctx) {
 
           <div class="row-wrap">
             <a href="/tutor.html" class="btn btn-secondary btn-sm" style="text-decoration: none;">↗ Open Focused AI Tutor</a>
-            <button type="button" class="pill-btn ${chatState.showTranslation ? "active" : ""}" id="btn-ai-toggle-en" aria-pressed="${chatState.showTranslation}">
-              ${chatState.showTranslation ? "Hide English" : "Show English"}
-            </button>
+            <button type="button" class="pill-btn ${chatState.showRomaji ? "active" : ""}" id="btn-ai-toggle-romaji" aria-pressed="${chatState.showRomaji}">${chatState.showRomaji ? "Aa Hide Romaji" : "Aa Show Romaji"}</button>
+            <button type="button" class="pill-btn ${chatState.showTranslation ? "active" : ""}" id="btn-ai-toggle-en" aria-pressed="${chatState.showTranslation}">${chatState.showTranslation ? "EN Hide English" : "EN Show English"}</button>
             <button type="button" class="btn btn-sm" id="btn-ai-clear">Clear Chat</button>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-ai-settings">API Settings</button>
           </div>
@@ -1250,20 +1507,59 @@ export function renderChat(container, ctx) {
     </div>
   `;
 
-  // Auto-scroll active chat message feed to bottom
-  if (chatState.mode === "guided" || chatState.mode === "ai") {
-    const activeFeed = container.querySelector(
-      chatState.mode === "guided" ? "#guided-chat-messages" : "#ai-chat-messages"
-    );
+  // Restore preserved scroll positions or auto-scroll active chat feed to bottom
+  if (feedSelector) {
+    const activeFeed = container.querySelector(feedSelector);
     if (activeFeed) {
-      activeFeed.scrollTop = activeFeed.scrollHeight;
+      activeFeed.scrollTop = preserveScroll
+        ? prevFeedScrollTop
+        : activeFeed.scrollHeight;
     }
   }
+  if (preserveScroll && typeof window !== "undefined") {
+    window.scrollTo(0, prevWinScrollY);
+  }
+
+  const initialPin = chatState.pendingPin;
+  chatState.pendingPin = null;
+  bindAlignedHighlights(container, {
+    initialPin,
+    onRequestReveal: (msgId, layer, segId) => {
+      if (layer === "romaji") {
+        chatState.msgRomajiOverrides.set(msgId, true);
+      } else if (layer === "en") {
+        chatState.msgEnOverrides.set(msgId, true);
+      }
+      chatState.pendingPin = { msgId, segId };
+      rerenderPreservingScroll();
+    },
+  });
+
+  // Per-message Romaji & English reveal toggles (Guided Mode & Live AI Mode)
+  container.querySelectorAll("[data-toggle-msg-romaji]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const msgId = btn.dataset.toggleMsgRomaji;
+      if (!msgId) return;
+      chatState.msgRomajiOverrides.set(msgId, !isMsgRomajiOpen(msgId));
+      rerenderPreservingScroll();
+    });
+  });
+
+  container.querySelectorAll("[data-toggle-msg-en]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const msgId = btn.dataset.toggleMsgEn;
+      if (!msgId) return;
+      chatState.msgEnOverrides.set(msgId, !isMsgEnOpen(msgId));
+      rerenderPreservingScroll();
+    });
+  });
 
   // Mode switcher
   container.querySelectorAll("[data-chat-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      clearAutoAdvanceTimers();
       stopActiveRecognition();
+      chatState.pendingPin = null;
       const rawMode = btn.dataset.chatMode;
       const nextMode =
         rawMode === "ai" || rawMode === "local_phrasing" ? rawMode : "guided";
@@ -1278,7 +1574,9 @@ export function renderChat(container, ctx) {
 
     container.querySelectorAll("[data-scenario-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        clearAutoAdvanceTimers();
         stopActiveRecognition();
+        chatState.pendingPin = null;
         const nextFilter = btn.dataset.scenarioFilter;
         chatState.scenarioFilter =
           nextFilter === "textbook" || nextFilter === "local"
@@ -1297,31 +1595,59 @@ export function renderChat(container, ctx) {
 
     container.querySelectorAll("[data-scenario-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        clearAutoAdvanceTimers();
         stopActiveRecognition();
+        chatState.pendingPin = null;
         chatState.selectedScenarioId = btn.dataset.scenarioId;
         renderChat(container, ctx);
       });
     });
 
-    container.querySelector("#btn-toggle-en")?.addEventListener("click", () => {
-      chatState.showTranslation = !chatState.showTranslation;
-      renderChat(container, ctx);
-    });
+    container
+      .querySelector("#btn-toggle-romaji")
+      ?.addEventListener("click", toggleGlobalRomaji);
+
+    container
+      .querySelector("#btn-toggle-en")
+      ?.addEventListener("click", toggleGlobalTranslation);
+
+    container
+      .querySelector("#btn-toggle-autonext")
+      ?.addEventListener("click", () => {
+        chatState.autoAdvance = !chatState.autoAdvance;
+        if (!chatState.autoAdvance) {
+          clearAutoAdvanceTimers();
+        }
+        rerenderPreservingScroll();
+      });
+
+    container
+      .querySelector("#btn-cancel-auto-advance")
+      ?.addEventListener("click", () => {
+        clearAutoAdvanceTimers();
+        rerenderPreservingScroll();
+      });
 
     container.querySelector("#btn-restart-scenario")?.addEventListener("click", () => {
+      clearAutoAdvanceTimers();
       stopActiveRecognition();
+      chatState.pendingPin = null;
       resetScenarioSession(scenario);
       renderChat(container, ctx);
     });
 
     container.querySelector("#btn-replay-scenario")?.addEventListener("click", () => {
+      clearAutoAdvanceTimers();
       stopActiveRecognition();
+      chatState.pendingPin = null;
       resetScenarioSession(scenario);
       renderChat(container, ctx);
     });
 
     container.querySelector("#btn-next-scenario")?.addEventListener("click", (e) => {
+      clearAutoAdvanceTimers();
       stopActiveRecognition();
+      chatState.pendingPin = null;
       const nextId = e.currentTarget.dataset.nextId;
       if (nextId) {
         chatState.selectedScenarioId = nextId;
@@ -1365,6 +1691,8 @@ export function renderChat(container, ctx) {
       });
 
       session.turnIndex += 1;
+      let shouldScheduleAutoAdvance = false;
+      const nextScenario = getNextScenarioFor(scenario, chatState.scenarioFilter);
       if (session.turnIndex < scenario.turns.length) {
         const nextTurn = scenario.turns[session.turnIndex];
         session.messages.push({
@@ -1383,6 +1711,17 @@ export function renderChat(container, ctx) {
           addXP(25, "roleplay-complete");
           ctx?.showToast?.("Scenario complete! +25 XP earned!", "success");
         }
+        if (
+          chatState.autoAdvance &&
+          nextScenario &&
+          nextScenario.id !== scenario.id
+        ) {
+          shouldScheduleAutoAdvance = true;
+        }
+      }
+
+      if (shouldScheduleAutoAdvance) {
+        scheduleAutoAdvance(nextScenario, container, ctx);
       }
 
       renderChat(container, ctx);
@@ -1572,11 +1911,7 @@ export function renderChat(container, ctx) {
         addXP(5, "local_phrase_save");
         ctx?.showToast?.("Saved to My Deck! +5 XP earned!", "success");
 
-        const prevY = typeof window !== "undefined" ? window.scrollY : 0;
-        renderChat(container, ctx);
-        if (typeof window !== "undefined") {
-          window.scrollTo(0, prevY);
-        }
+        rerenderPreservingScroll();
       });
     });
 
@@ -1609,16 +1944,14 @@ export function renderChat(container, ctx) {
           );
         }
 
-        const prevY = typeof window !== "undefined" ? window.scrollY : 0;
-        renderChat(container, ctx);
-        if (typeof window !== "undefined") {
-          window.scrollTo(0, prevY);
-        }
+        rerenderPreservingScroll();
       });
     });
   } else {
     // Live AI Mode handlers
     container.querySelector("#btn-switch-guided")?.addEventListener("click", () => {
+      clearAutoAdvanceTimers();
+      chatState.pendingPin = null;
       chatState.mode = "guided";
       renderChat(container, ctx);
     });
@@ -1698,12 +2031,22 @@ export function renderChat(container, ctx) {
       });
     });
 
-    container.querySelector("#btn-ai-toggle-en")?.addEventListener("click", () => {
-      chatState.showTranslation = !chatState.showTranslation;
-      renderChat(container, ctx);
-    });
+    container
+      .querySelector("#btn-ai-toggle-romaji")
+      ?.addEventListener("click", toggleGlobalRomaji);
+
+    container
+      .querySelector("#btn-ai-toggle-en")
+      ?.addEventListener("click", toggleGlobalTranslation);
 
     container.querySelector("#btn-ai-clear")?.addEventListener("click", () => {
+      for (const m of chatState.aiMessages) {
+        if (m?.id) {
+          chatState.msgRomajiOverrides.delete(m.id);
+          chatState.msgEnOverrides.delete(m.id);
+        }
+      }
+      chatState.pendingPin = null;
       chatState.aiMessages = [];
       chatState.aiError = "";
       renderChat(container, ctx);
@@ -1769,6 +2112,7 @@ export function renderChat(container, ctx) {
           jp: reply.jp,
           romaji: reply.romaji,
           en: reply.en,
+          segments: reply.segments || null,
           feedback: reply.feedback,
         });
 

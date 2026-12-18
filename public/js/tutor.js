@@ -15,10 +15,13 @@ import {
 } from "./state.js";
 import {
   speakJapanese,
-  formatJapanese,
   stripFurigana,
   escapeHtml,
 } from "./audio.js";
+import {
+  renderAlignedMessageHtml,
+  bindAlignedHighlights,
+} from "./phrase-aligner.js";
 import { startAutoSync } from "./cloud-sync.js";
 
 const ALL_LESSONS = [...TRACK1_LESSONS, ...TRACK2_LESSONS];
@@ -680,7 +683,15 @@ const tutorState = {
   lessonId: 1,
   teachingStyle: "polite", // 'polite' | 'natural'
   mode: "offline", // 'offline' | 'ai'
-  showTranslation: true,
+  showRomaji: false,
+  showTranslation: false,
+  autoAdvance: true,
+  completedLessons: new Set(),
+  msgRomajiOverrides: new Map(),
+  msgEnOverrides: new Map(),
+  pendingPin: null,
+  autoAdvanceLessonId: null,
+  autoAdvanceSeconds: 0,
   draft: "",
   isListening: false,
   aiLoading: false,
@@ -697,6 +708,52 @@ let aiRequestSeq = 0;
 let activeRecognition = null;
 let lastKnownSettings = null;
 let lastSyncedSnapshotKey = "";
+let autoAdvanceInterval = null;
+let autoAdvanceTimeout = null;
+
+function clearAutoAdvanceTimers() {
+  if (autoAdvanceInterval !== null) {
+    window.clearInterval(autoAdvanceInterval);
+    autoAdvanceInterval = null;
+  }
+  if (autoAdvanceTimeout !== null) {
+    window.clearTimeout(autoAdvanceTimeout);
+    autoAdvanceTimeout = null;
+  }
+  tutorState.autoAdvanceLessonId = null;
+  tutorState.autoAdvanceSeconds = 0;
+}
+
+function isMsgRomajiOpen(id) {
+  return tutorState.msgRomajiOverrides.has(id)
+    ? Boolean(tutorState.msgRomajiOverrides.get(id))
+    : Boolean(tutorState.showRomaji);
+}
+
+function isMsgEnOpen(id) {
+  return tutorState.msgEnOverrides.has(id)
+    ? Boolean(tutorState.msgEnOverrides.get(id))
+    : Boolean(tutorState.showTranslation);
+}
+
+function renderPreservingScroll({ scrollFeedToBottom = false } = {}) {
+  const feed = document.querySelector("#tutor-chat-messages");
+  const prevFeedScroll = feed ? feed.scrollTop : 0;
+  const prevWinY = typeof window !== "undefined" ? window.scrollY : 0;
+  render({ scrollFeedToBottom });
+  if (!scrollFeedToBottom) {
+    const nextFeed = document.querySelector("#tutor-chat-messages");
+    if (nextFeed) nextFeed.scrollTop = prevFeedScroll;
+    if (typeof window !== "undefined") window.scrollTo(0, prevWinY);
+  }
+}
+
+function toggleTutorRomaji() {
+  tutorState.showRomaji = !tutorState.showRomaji;
+  tutorState.msgRomajiOverrides.clear();
+  syncHeaderUI(getState());
+  renderPreservingScroll({ scrollFeedToBottom: false });
+}
 
 function nextId(prefix = "tmsg") {
   msgSeq += 1;
@@ -1251,11 +1308,41 @@ function buildLessonSystemPrompt(lessonId, teachingStyle) {
     "3. Keep the conversation moving naturally in Japanese (`jp`), ending with 1 clear follow-up question in Japanese that nudges the learner to practice the lesson pattern.",
     "4. Annotate kanji in `jp` with inline furigana brackets like 漢字[かんじ] (e.g., 私[わたし]は学生[がくせい]です).",
     "5. Provide 2–3 helpful suggested learner replies in `suggestions` (plain Japanese without furigana brackets, romaji, and concise English).",
+    "6. Optionally include a `segments` array of sequential phrase chunks matching `jp` (covering every word and punctuation mark in order) for interactive word-by-word highlighting.",
     "Return ONLY valid JSON with these exact keys:",
-    '{ "jp": "<Japanese reply with 漢字[かんじ] furigana>", "romaji": "<natural romaji>", "en": "<natural English translation>", "tipTitle": "<short 3-6 word tip title>", "tip": "<1-3 concise sentences of gentle error coaching + 1 grammar/phrase tip>", "feedback": "<optional short praise/correction summary>", "suggestions": [{ "jp": "<suggested Japanese reply>", "romaji": "<romaji>", "en": "<English meaning>" }] }',
+    '{ "jp": "<Japanese reply with 漢字[かんじ] furigana>", "romaji": "<natural romaji>", "en": "<natural English translation>", "segments": [{ "jp": "<Japanese chunk with furigana>", "romaji": "<romaji>", "en": "<English gloss>" }], "tipTitle": "<short 3-6 word tip title>", "tip": "<1-3 concise sentences of gentle error coaching + 1 grammar/phrase tip>", "feedback": "<optional short praise/correction summary>", "suggestions": [{ "jp": "<suggested Japanese reply>", "romaji": "<romaji>", "en": "<English meaning>" }] }',
   ]
     .filter(Boolean)
     .join("\n\n");
+}
+
+function normalizeComparableJp(text) {
+  return stripFurigana(String(text || ""))
+    .replace(/\s+/g, "")
+    .trim();
+}
+
+function validateAiSegments(rawSegments, jpText) {
+  if (!Array.isArray(rawSegments) || rawSegments.length === 0) return null;
+  const cleaned = [];
+  for (const seg of rawSegments) {
+    if (!seg || typeof seg !== "object" || typeof seg.jp !== "string") {
+      return null;
+    }
+    const jp = seg.jp.trim();
+    if (!jp) return null;
+    cleaned.push({
+      jp,
+      romaji: String(seg.romaji || "").trim(),
+      en: String(seg.en || seg.english || "").trim(),
+    });
+  }
+  const targetNorm = normalizeComparableJp(jpText);
+  const joinedNorm = normalizeComparableJp(cleaned.map((s) => s.jp).join(""));
+  if (!targetNorm || joinedNorm !== targetNorm) {
+    return null;
+  }
+  return cleaned;
 }
 
 function parseTutorAiReply(rawText, fallbackLessonId, fallbackStyle) {
@@ -1268,6 +1355,7 @@ function parseTutorAiReply(rawText, fallbackLessonId, fallbackStyle) {
       jp: "すみません、もう一度[いちど]言[い]ってください。",
       romaji: "Sumimasen, mou ichido itte kudasai.",
       en: "Sorry, could you please say that once more?",
+      segments: null,
       tipTitle: "Connection Note",
       tip: "Received an empty response. Try sending your reply again!",
       feedback: "",
@@ -1284,6 +1372,7 @@ function parseTutorAiReply(rawText, fallbackLessonId, fallbackStyle) {
     if (startIdx !== -1 && endIdx > startIdx) {
       const parsed = JSON.parse(candidate.slice(startIdx, endIdx + 1));
       if (parsed && typeof parsed === "object" && (parsed.jp || parsed.japanese)) {
+        const jp = String(parsed.jp || parsed.japanese || "").trim();
         const rawSuggestions = Array.isArray(parsed.suggestions)
           ? parsed.suggestions
           : [];
@@ -1297,9 +1386,10 @@ function parseTutorAiReply(rawText, fallbackLessonId, fallbackStyle) {
           }));
 
         return {
-          jp: String(parsed.jp || parsed.japanese || "").trim(),
+          jp,
           romaji: String(parsed.romaji || "").trim(),
           en: String(parsed.en || parsed.english || "").trim(),
+          segments: validateAiSegments(parsed.segments, jp),
           tipTitle: String(parsed.tipTitle || parsed.tip_title || "Kotoki Sensei Tip").trim(),
           tip: String(parsed.tip || parsed.coaching || parsed.feedback || fallbackTips).trim(),
           feedback: String(parsed.feedback || "").trim(),
@@ -1315,6 +1405,7 @@ function parseTutorAiReply(rawText, fallbackLessonId, fallbackStyle) {
     jp: text,
     romaji: "",
     en: "",
+    segments: null,
     tipTitle: fallbackStyle === "natural" ? "Local Tokyo Note" : `Lesson ${lesson.id} Tip`,
     tip: fallbackTips,
     feedback: "",
@@ -1484,7 +1575,7 @@ function syncHeaderUI(state) {
   const settings = state?.settings || {};
   const stats = state?.stats || {};
   const showFurigana = settings.showFurigana !== false;
-  const showRomaji = Boolean(settings.showRomaji);
+  const showRomaji = Boolean(tutorState.showRomaji);
   const autoSpeak = Boolean(settings.autoSpeak);
   const theme = settings.theme === "dark" ? "dark" : "light";
 
@@ -1570,10 +1661,19 @@ function getLatestSuggestions(session, lessonId, style) {
   ];
 }
 
-function renderSenseiBubbleHtml(msg, { showFurigana, showRomaji, customCards }) {
+function renderSenseiBubbleHtml(msg, { showFurigana, customCards }) {
   const isSaved = isPhraseSavedInDeck(msg.jp, customCards);
   const styleBadge =
     msg.style === "natural" ? "🗣️ Local Tokyo" : "📘 Polite Textbook";
+  const msgRomajiOpen = isMsgRomajiOpen(msg.id);
+  const msgEnOpen = isMsgEnOpen(msg.id);
+  const exId = `${msg.id}-ex`;
+  const exRomajiOpen = tutorState.msgRomajiOverrides.has(exId)
+    ? Boolean(tutorState.msgRomajiOverrides.get(exId))
+    : msgRomajiOpen;
+  const exEnOpen = tutorState.msgEnOverrides.has(exId)
+    ? Boolean(tutorState.msgEnOverrides.get(exId))
+    : msgEnOpen;
 
   const feedbackBannerHtml = msg.priorFeedback
     ? `
@@ -1587,6 +1687,18 @@ function renderSenseiBubbleHtml(msg, { showFurigana, showRomaji, customCards }) 
       </div>
     `
     : "";
+
+  const alignedMainHtml = renderAlignedMessageHtml({
+    id: msg.id,
+    jp: msg.jp,
+    romaji: msg.romaji || "",
+    en: msg.en || "",
+    segments: msg.segments || null,
+    showFurigana,
+    showRomaji: msgRomajiOpen,
+    showEn: msgEnOpen,
+    extraJpClass: "jp-md",
+  });
 
   const exampleHtml = msg.example
     ? `
@@ -1604,24 +1716,16 @@ function renderSenseiBubbleHtml(msg, { showFurigana, showRomaji, customCards }) 
             🔊 Hear Example
           </button>
         </div>
-        <div class="jp" style="font-size: 1rem; font-weight: 600;">${formatJapanese(
-          msg.example.jp,
-          { showFurigana }
-        )}</div>
-        ${
-          showRomaji && msg.example.romaji
-            ? `<div class="romaji" style="font-size: 0.8rem;">${escapeHtml(
-                msg.example.romaji
-              )}</div>`
-            : ""
-        }
-        ${
-          tutorState.showTranslation && msg.example.en
-            ? `<div class="text-muted" style="font-size: 0.8rem;">${escapeHtml(
-                msg.example.en
-              )}</div>`
-            : ""
-        }
+        ${renderAlignedMessageHtml({
+          id: exId,
+          jp: msg.example.jp,
+          romaji: msg.example.romaji || "",
+          en: msg.example.en || "",
+          showFurigana,
+          showRomaji: exRomajiOpen,
+          showEn: exEnOpen,
+          extraJpClass: "jp",
+        })}
       </div>
     `
     : "";
@@ -1632,6 +1736,36 @@ function renderSenseiBubbleHtml(msg, { showFurigana, showRomaji, customCards }) 
       <div class="tutor-tip-box">
         <strong>💡 ${escapeHtml(msg.tipTitle || "Teaching Tip")}:</strong>
         <span>${escapeHtml(msg.tip || msg.feedback)}</span>
+      </div>
+    `
+      : "";
+
+  const revealBarHtml =
+    msg.romaji || msg.en
+      ? `
+      <div class="sensei-reveal-bar">
+        ${
+          msg.romaji
+            ? `<button type="button" class="sensei-reveal-pill ${
+                msgRomajiOpen ? "active" : ""
+              }" data-toggle-msg-romaji="${escapeHtml(
+                msg.id
+              )}" aria-pressed="${msgRomajiOpen}">${
+                msgRomajiOpen ? "Hide Aa Romaji" : "Aa Romaji"
+              }</button>`
+            : ""
+        }
+        ${
+          msg.en
+            ? `<button type="button" class="sensei-reveal-pill ${
+                msgEnOpen ? "active" : ""
+              }" data-toggle-msg-en="${escapeHtml(
+                msg.id
+              )}" aria-pressed="${msgEnOpen}">${
+                msgEnOpen ? "Hide EN English" : "EN English"
+              }</button>`
+            : ""
+        }
       </div>
     `
       : "";
@@ -1679,22 +1813,11 @@ function renderSenseiBubbleHtml(msg, { showFurigana, showRomaji, customCards }) 
 
         ${feedbackBannerHtml}
 
-        <div class="jp-md">${formatJapanese(msg.jp, { showFurigana })}</div>
-        ${
-          showRomaji && msg.romaji
-            ? `<div class="romaji">${escapeHtml(msg.romaji)}</div>`
-            : ""
-        }
-        ${
-          tutorState.showTranslation && msg.en
-            ? `<div class="text-muted" style="font-size: 0.88rem; border-top: 1px solid var(--border); padding-top: 6px;">${escapeHtml(
-                msg.en
-              )}</div>`
-            : ""
-        }
+        ${alignedMainHtml}
 
         ${exampleHtml}
         ${tipHtml}
+        ${revealBarHtml}
 
         <div class="tutor-bubble-footer">
           <button
@@ -1718,7 +1841,7 @@ function render({ scrollFeedToBottom = false } = {}) {
   const state = getState();
   const settings = state.settings || {};
   const showFurigana = settings.showFurigana !== false;
-  const showRomaji = Boolean(settings.showRomaji);
+  const showRomaji = Boolean(tutorState.showRomaji);
   const autoSpeak = Boolean(settings.autoSpeak);
   const apiProvider = settings.apiProvider === "openai" ? "openai" : "gemini";
   const apiModel =
@@ -1726,6 +1849,7 @@ function render({ scrollFeedToBottom = false } = {}) {
   const apiKey = (settings.apiKey || "").trim();
 
   if (!apiKey && tutorState.mode === "ai") {
+    clearAutoAdvanceTimers();
     tutorState.mode = "offline";
   }
 
@@ -1752,13 +1876,18 @@ function render({ scrollFeedToBottom = false } = {}) {
     const hasLocalScene = LOCAL_CONVERSATION_SCENARIOS.some(
       (sc) => Number(sc.lesson) === Number(l.id)
     );
-    const suffix =
+    const localSuffix =
       tutorState.teachingStyle === "natural" && hasLocalScene
         ? " (🗣️ Local Talk)"
         : "";
+    const doneSuffix = tutorState.completedLessons.has(Number(l.id))
+      ? " ✓"
+      : "";
     return `<option value="${escapeHtml(l.id)}"${selected}>Lesson ${escapeHtml(
       l.id
-    )}: ${escapeHtml(l.title)}${escapeHtml(suffix)}</option>`;
+    )}: ${escapeHtml(l.title)}${escapeHtml(localSuffix)}${escapeHtml(
+      doneSuffix
+    )}</option>`;
   }).join("");
 
   const messagesHtml = (session.messages || [])
@@ -1770,18 +1899,64 @@ function render({ scrollFeedToBottom = false } = {}) {
               <div class="jp-md">${escapeHtml(m.text)}</div>
               ${
                 showRomaji && m.romaji
-                  ? `<div class="romaji" style="color: rgba(255,255,255,0.85);">${escapeHtml(
-                      m.romaji
-                    )}</div>`
+                  ? `<div class="sensei-romaji">${escapeHtml(m.romaji)}</div>`
                   : ""
               }
             </div>
           </div>
         `;
       }
-      return renderSenseiBubbleHtml(m, { showFurigana, showRomaji, customCards });
+      return renderSenseiBubbleHtml(m, { showFurigana, customCards });
     })
     .join("");
+
+  const nextLessonId = Number(lesson.id) + 1;
+  const nextLesson = Number(lesson.id) < 23 ? getLessonById(nextLessonId) : null;
+  const isAutoAdvancing =
+    tutorState.autoAdvanceLessonId === Number(lesson.id) &&
+    Number(lesson.id) < 23;
+  const autoAdvancePct = Math.min(
+    100,
+    Math.max(0, ((3 - (Number(tutorState.autoAdvanceSeconds) || 0)) / 3) * 100)
+  );
+
+  const completionActionsHtml =
+    isAutoAdvancing && nextLesson
+      ? `
+      <div class="auto-advance-banner">
+        <div class="auto-advance-header">
+          <div style="font-size: 0.9rem;">
+            Auto-advancing to <strong>Lesson ${escapeHtml(
+              nextLesson.id
+            )}: ${escapeHtml(nextLesson.title)}</strong> in <span id="tutor-auto-advance-countdown">${escapeHtml(
+              tutorState.autoAdvanceSeconds
+            )}</span>s…
+          </div>
+          <div class="auto-advance-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-tutor-cancel-advance">Stay &amp; Review</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-tutor-replay">Replay This Lesson</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-tutor-next-lesson" data-next-lesson="${escapeHtml(
+              nextLesson.id
+            )}">Continue to Lesson ${escapeHtml(nextLesson.id)} →</button>
+          </div>
+        </div>
+        <div class="auto-advance-progress">
+          <div class="auto-advance-fill" id="tutor-auto-advance-fill" style="width: ${autoAdvancePct}%;"></div>
+        </div>
+      </div>
+    `
+      : `
+      <div class="row-wrap">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-tutor-replay">Replay This Lesson</button>
+        ${
+          nextLesson
+            ? `<button type="button" class="btn btn-primary btn-sm" id="btn-tutor-next-lesson" data-next-lesson="${escapeHtml(
+                nextLesson.id
+              )}">Continue to Lesson ${escapeHtml(nextLesson.id)} →</button>`
+            : ""
+        }
+      </div>
+    `;
 
   const completionCardHtml =
     session.type === "offline" && session.completed
@@ -1798,16 +1973,7 @@ function render({ scrollFeedToBottom = false } = {}) {
             session.steps.length
           )} conversational steps for <strong>${escapeHtml(lesson.title)}</strong>.
         </p>
-        <div class="row-wrap">
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-tutor-replay">Replay This Lesson</button>
-          ${
-            lesson.id < 23
-              ? `<button type="button" class="btn btn-primary btn-sm" id="btn-tutor-next-lesson" data-next-lesson="${escapeHtml(
-                  lesson.id + 1
-                )}">Continue to Lesson ${escapeHtml(lesson.id + 1)} →</button>`
-              : ""
-          }
-        </div>
+        ${completionActionsHtml}
       </div>
     `
       : "";
@@ -1832,19 +1998,19 @@ function render({ scrollFeedToBottom = false } = {}) {
               type="button"
               class="quick-chip tutor-chip-btn"
               data-suggestion-idx="${idx}"
-              title="${escapeHtml(qr.en || qr.jp)}"
+              ${tutorState.showTranslation && qr.en ? `title="${escapeHtml(qr.en)}"` : ""}
               ${tutorState.aiLoading ? "disabled" : ""}
             >
               <span class="jp" style="font-size: 0.92rem;">${escapeHtml(qr.jp)}</span>
               ${
                 showRomaji && qr.romaji
-                  ? `<span class="romaji" style="font-size: 0.74rem;">${escapeHtml(
+                  ? `<span class="sensei-romaji" style="font-size: 0.74rem;">${escapeHtml(
                       qr.romaji
                     )}</span>`
                   : ""
               }
               ${
-                qr.en
+                tutorState.showTranslation && qr.en
                   ? `<span class="text-muted" style="font-size: 0.74rem; font-weight: 500;">${escapeHtml(
                       qr.en
                     )}</span>`
@@ -1913,11 +2079,27 @@ function render({ scrollFeedToBottom = false } = {}) {
             ${modeSwitcherHtml}
             <button
               type="button"
+              class="pill-btn ${tutorState.showRomaji ? "active" : ""}"
+              id="btn-tutor-toggle-romaji"
+              aria-pressed="${tutorState.showRomaji}"
+            >
+              ${tutorState.showRomaji ? "Aa Hide Romaji" : "Aa Show Romaji"}
+            </button>
+            <button
+              type="button"
               class="pill-btn ${tutorState.showTranslation ? "active" : ""}"
               id="btn-tutor-toggle-en"
               aria-pressed="${tutorState.showTranslation}"
             >
-              ${tutorState.showTranslation ? "Hide English" : "Show English"}
+              ${tutorState.showTranslation ? "EN Hide English" : "EN Show English"}
+            </button>
+            <button
+              type="button"
+              class="pill-btn ${tutorState.autoAdvance ? "active" : ""}"
+              id="btn-tutor-autonext"
+              aria-pressed="${tutorState.autoAdvance}"
+            >
+              ${tutorState.autoAdvance ? "⏭ Auto-Next: ON" : "⏸ Auto-Next: OFF"}
             </button>
             <button type="button" class="btn btn-sm" id="btn-tutor-restart">Restart</button>
           </div>
@@ -2152,6 +2334,26 @@ function render({ scrollFeedToBottom = false } = {}) {
     apiModel,
     suggestions,
   });
+
+  const initialPin = tutorState.pendingPin;
+  tutorState.pendingPin = null;
+  bindAlignedHighlights(mainEl, {
+    initialPin,
+    onRequestReveal: (msgId, layer, segId) => {
+      if (!msgId) return;
+      if (layer === "romaji") {
+        tutorState.msgRomajiOverrides.set(msgId, true);
+      } else if (layer === "en") {
+        tutorState.msgEnOverrides.set(msgId, true);
+      } else {
+        return;
+      }
+      if (segId !== null && segId !== undefined && segId !== "") {
+        tutorState.pendingPin = { msgId, segId };
+      }
+      renderPreservingScroll({ scrollFeedToBottom: false });
+    },
+  });
 }
 
 function bindMainHandlers(
@@ -2164,6 +2366,7 @@ function bindMainHandlers(
   });
 
   mainEl.querySelector("#tutor-lesson-select")?.addEventListener("change", (e) => {
+    clearAutoAdvanceTimers();
     stopActiveRecognition();
     aiRequestSeq += 1;
     tutorState.aiLoading = false;
@@ -2177,6 +2380,7 @@ function bindMainHandlers(
       const nextStyle =
         btn.dataset.teachingStyle === "natural" ? "natural" : "polite";
       if (nextStyle === tutorState.teachingStyle) return;
+      clearAutoAdvanceTimers();
       stopActiveRecognition();
       aiRequestSeq += 1;
       tutorState.aiLoading = false;
@@ -2190,6 +2394,7 @@ function bindMainHandlers(
     btn.addEventListener("click", () => {
       const nextMode = btn.dataset.tutorMode === "ai" ? "ai" : "offline";
       if (nextMode === tutorState.mode) return;
+      clearAutoAdvanceTimers();
       stopActiveRecognition();
       aiRequestSeq += 1;
       tutorState.aiLoading = false;
@@ -2199,12 +2404,34 @@ function bindMainHandlers(
     });
   });
 
+  mainEl
+    .querySelector("#btn-tutor-toggle-romaji")
+    ?.addEventListener("click", () => {
+      toggleTutorRomaji();
+    });
+
   mainEl.querySelector("#btn-tutor-toggle-en")?.addEventListener("click", () => {
     tutorState.showTranslation = !tutorState.showTranslation;
-    render({ scrollFeedToBottom: false });
+    tutorState.msgEnOverrides.clear();
+    renderPreservingScroll({ scrollFeedToBottom: false });
   });
 
+  mainEl
+    .querySelector("#btn-tutor-autonext")
+    ?.addEventListener("click", () => {
+      tutorState.autoAdvance = !tutorState.autoAdvance;
+      if (!tutorState.autoAdvance) {
+        clearAutoAdvanceTimers();
+      }
+      renderPreservingScroll({ scrollFeedToBottom: false });
+      showToast(
+        tutorState.autoAdvance ? "Auto-Next enabled." : "Auto-Next paused.",
+        "info"
+      );
+    });
+
   mainEl.querySelector("#btn-tutor-restart")?.addEventListener("click", () => {
+    clearAutoAdvanceTimers();
     stopActiveRecognition();
     aiRequestSeq += 1;
     tutorState.aiLoading = false;
@@ -2215,6 +2442,7 @@ function bindMainHandlers(
   });
 
   mainEl.querySelector("#btn-tutor-replay")?.addEventListener("click", () => {
+    clearAutoAdvanceTimers();
     stopActiveRecognition();
     tutorState.draft = "";
     resetActiveSession();
@@ -2222,8 +2450,17 @@ function bindMainHandlers(
   });
 
   mainEl
+    .querySelector("#btn-tutor-cancel-advance")
+    ?.addEventListener("click", () => {
+      clearAutoAdvanceTimers();
+      renderPreservingScroll({ scrollFeedToBottom: false });
+      showToast("Auto-advance paused — take your time reviewing!", "info");
+    });
+
+  mainEl
     .querySelector("#btn-tutor-next-lesson")
     ?.addEventListener("click", (e) => {
+      clearAutoAdvanceTimers();
       const nextId = Number(e.currentTarget.dataset.nextLesson);
       if (nextId >= 1 && nextId <= 23) {
         stopActiveRecognition();
@@ -2234,9 +2471,32 @@ function bindMainHandlers(
     });
 
   mainEl.querySelector("#btn-err-use-offline")?.addEventListener("click", () => {
+    clearAutoAdvanceTimers();
     tutorState.mode = "offline";
     tutorState.aiError = "";
     render({ scrollFeedToBottom: true });
+  });
+
+  mainEl.querySelectorAll("[data-toggle-msg-romaji]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const msgId = btn.dataset.toggleMsgRomaji;
+      if (!msgId) return;
+      const nextVal = !isMsgRomajiOpen(msgId);
+      tutorState.msgRomajiOverrides.set(msgId, nextVal);
+      tutorState.msgRomajiOverrides.delete(`${msgId}-ex`);
+      renderPreservingScroll({ scrollFeedToBottom: false });
+    });
+  });
+
+  mainEl.querySelectorAll("[data-toggle-msg-en]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const msgId = btn.dataset.toggleMsgEn;
+      if (!msgId) return;
+      const nextVal = !isMsgEnOpen(msgId);
+      tutorState.msgEnOverrides.set(msgId, nextVal);
+      tutorState.msgEnOverrides.delete(`${msgId}-ex`);
+      renderPreservingScroll({ scrollFeedToBottom: false });
+    });
   });
 
   // API Key form controls
@@ -2281,6 +2541,7 @@ function bindMainHandlers(
       keyInputEl?.focus();
       return;
     }
+    clearAutoAdvanceTimers();
     tutorState.mode = "ai";
     tutorState.keyDetailsOpen = false;
     tutorState.aiError = "";
@@ -2296,6 +2557,7 @@ function bindMainHandlers(
   mainEl
     .querySelector("#btn-tutor-clear-key")
     ?.addEventListener("click", () => {
+      clearAutoAdvanceTimers();
       updateSettings({ apiKey: "" });
       tutorState.mode = "offline";
       tutorState.aiError = "";
@@ -2361,14 +2623,7 @@ function bindMainHandlers(
       });
       addXP(5, "tutor-save-phrase");
       showToast("Saved phrase to My Deck! (+5 XP)", "success");
-
-      const feed = mainEl.querySelector("#tutor-chat-messages");
-      const prevFeedScroll = feed ? feed.scrollTop : 0;
-      const prevWinY = typeof window !== "undefined" ? window.scrollY : 0;
-      render({ scrollFeedToBottom: false });
-      const nextFeed = document.querySelector("#tutor-chat-messages");
-      if (nextFeed) nextFeed.scrollTop = prevFeedScroll;
-      if (typeof window !== "undefined") window.scrollTo(0, prevWinY);
+      renderPreservingScroll({ scrollFeedToBottom: false });
     });
   });
 
@@ -2420,7 +2675,9 @@ function bindMainHandlers(
           quickReplies: nextStep.quickReplies,
         });
       } else {
+        const completedLessonId = Number(lesson.id);
         session.completed = true;
+        tutorState.completedLessons.add(completedLessonId);
         // Final coaching wrap-up bubble + completion XP bonus
         const wrapJp =
           tutorState.teachingStyle === "natural"
@@ -2461,6 +2718,63 @@ function bindMainHandlers(
           session.completionXpAwarded = true;
           addXP(25, "tutor-offline-complete");
           showToast("Lesson conversation complete! +25 XP bonus!", "success");
+        }
+
+        clearAutoAdvanceTimers();
+        if (tutorState.autoAdvance && completedLessonId < 23) {
+          tutorState.autoAdvanceLessonId = completedLessonId;
+          tutorState.autoAdvanceSeconds = 3;
+
+          autoAdvanceInterval = window.setInterval(() => {
+            if (
+              tutorState.lessonId !== completedLessonId ||
+              tutorState.mode !== "offline" ||
+              !tutorState.autoAdvance ||
+              tutorState.autoAdvanceLessonId !== completedLessonId
+            ) {
+              clearAutoAdvanceTimers();
+              return;
+            }
+            tutorState.autoAdvanceSeconds = Math.max(
+              0,
+              tutorState.autoAdvanceSeconds - 1
+            );
+            const root = document.getElementById("tutor-main");
+            const countEl = root?.querySelector("#tutor-auto-advance-countdown");
+            const fillEl = root?.querySelector("#tutor-auto-advance-fill");
+            if (countEl) {
+              countEl.textContent = String(tutorState.autoAdvanceSeconds);
+            }
+            if (fillEl) {
+              const pct = Math.min(
+                100,
+                Math.max(0, ((3 - tutorState.autoAdvanceSeconds) / 3) * 100)
+              );
+              fillEl.style.width = `${pct}%`;
+            }
+          }, 1000);
+
+          autoAdvanceTimeout = window.setTimeout(() => {
+            if (
+              tutorState.lessonId !== completedLessonId ||
+              tutorState.mode !== "offline" ||
+              !tutorState.autoAdvance ||
+              tutorState.autoAdvanceLessonId !== completedLessonId
+            ) {
+              clearAutoAdvanceTimers();
+              return;
+            }
+            clearAutoAdvanceTimers();
+            const nextId = completedLessonId + 1;
+            stopActiveRecognition();
+            tutorState.lessonId = nextId;
+            tutorState.draft = "";
+            render({ scrollFeedToBottom: true });
+            showToast(
+              `Auto-advanced to Lesson ${nextId}: ${getLessonById(nextId).title}`,
+              "info"
+            );
+          }, 3000);
         }
       }
 
@@ -2514,6 +2828,7 @@ function bindMainHandlers(
         jp: reply.jp,
         romaji: reply.romaji,
         en: reply.en,
+        segments: reply.segments || null,
         tipTitle: reply.tipTitle,
         tip: reply.tip,
         feedback: reply.feedback,
@@ -2688,8 +3003,7 @@ function initHeaderControls() {
   });
 
   document.getElementById("tutor-romaji")?.addEventListener("click", () => {
-    const curr = Boolean(getState().settings?.showRomaji);
-    updateSettings({ showRomaji: !curr });
+    toggleTutorRomaji();
   });
 
   document.getElementById("tutor-autospeak")?.addEventListener("click", () => {
@@ -2747,26 +3061,23 @@ function initTutor() {
 
     const visualChanged =
       nextSettings.showFurigana !== lastKnownSettings.showFurigana ||
-      nextSettings.showRomaji !== lastKnownSettings.showRomaji ||
       nextSettings.theme !== lastKnownSettings.theme ||
       nextSettings.apiKey !== lastKnownSettings.apiKey;
 
     if (!nextKey && tutorState.mode === "ai") {
+      clearAutoAdvanceTimers();
       tutorState.mode = "offline";
     } else if (nextKey && !lastKnownSettings.apiKey) {
+      clearAutoAdvanceTimers();
       tutorState.mode = "ai";
     }
 
     lastKnownSettings = nextSettings;
 
     if (visualChanged) {
-      const feed = document.querySelector("#tutor-chat-messages");
-      const prevFeedScroll = feed ? feed.scrollTop : 0;
       const activeId = document.activeElement?.id;
       if (activeId !== "tutor-api-key" && activeId !== "tutor-api-model") {
-        render({ scrollFeedToBottom: false });
-        const nextFeed = document.querySelector("#tutor-chat-messages");
-        if (nextFeed) nextFeed.scrollTop = prevFeedScroll;
+        renderPreservingScroll({ scrollFeedToBottom: false });
       }
     }
   });
