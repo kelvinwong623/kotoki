@@ -41,14 +41,14 @@ REGEX_KEYWORDS = {
 }
 
 
-def lex_js(text: str) -> list[tuple[str, str]]:
+def lex_js(text: str, include_template_exprs: bool = False) -> list[tuple[str, str]]:
     """Tokenize ES module JS source while handling comments, strings, templates, and regex literals."""
     tokens: list[tuple[str, str]] = []
     i = 0
     n = len(text)
     can_regex = True
 
-    def skip_template(start: int) -> int:
+    def skip_template(start: int, expr_tokens: list[tuple[str, str]] | None = None) -> int:
         j = start + 1
         while j < n:
             c = text[j]
@@ -57,6 +57,7 @@ def lex_js(text: str) -> list[tuple[str, str]]:
                 continue
             if text.startswith("${", j):
                 j += 2
+                expr_start = j
                 depth = 1
                 while j < n and depth > 0:
                     ic = text[j]
@@ -87,6 +88,10 @@ def lex_js(text: str) -> list[tuple[str, str]]:
                         j += 1
                     else:
                         j += 1
+                if expr_tokens is not None and j > expr_start:
+                    expr_tokens.extend(
+                        lex_js(text[expr_start : j - 1], include_template_exprs=True)
+                    )
                 continue
             if c == "`":
                 return j + 1
@@ -131,8 +136,11 @@ def lex_js(text: str) -> list[tuple[str, str]]:
             i = j
             continue
         if ch == "`":
-            i = skip_template(i)
+            expr_toks: list[tuple[str, str]] = []
+            i = skip_template(i, expr_toks if include_template_exprs else None)
             tokens.append(("TPL", ""))
+            if include_template_exprs and expr_toks:
+                tokens.extend(expr_toks)
             can_regex = False
             continue
         if ch == "/" and can_regex:
@@ -383,12 +391,109 @@ def parse_js_data_exports(path: Path) -> dict[str, object]:
     return exports
 
 
+FURIGANA_PATTERN = re.compile(
+    r"([\u4e00-\u9fff々ヶヵ〇]+|[ぁ-んァ-ヶーa-zA-Z0-9０-９]+)\[([^\]]+)\]"
+)
+
+
+def strip_furigana(text: str) -> str:
+    """Strip inline kanji[reading] furigana tags matching public/js/audio.js."""
+    return FURIGANA_PATTERN.sub(r"\1", str(text))
+
+
+def parse_sw_precache_config(sw_text: str) -> tuple[str | None, list[str]]:
+    """Extract CACHE_NAME and PRECACHE_ASSETS entries from public/sw.js."""
+    toks = lex_js(sw_text)
+    cache_name: str | None = None
+    precache_paths: list[str] = []
+
+    for idx in range(len(toks) - 2):
+        if (
+            cache_name is None
+            and toks[idx] == ("ID", "CACHE_NAME")
+            and toks[idx + 1] == ("OP", "=")
+            and toks[idx + 2][0] == "STR"
+        ):
+            cache_name = toks[idx + 2][1]
+        if (
+            not precache_paths
+            and idx + 3 < len(toks)
+            and toks[idx] == ("ID", "PRECACHE_ASSETS")
+            and toks[idx + 1] == ("OP", "=")
+            and toks[idx + 2][0] == "["
+        ):
+            j = idx + 3
+            while j < len(toks) and toks[j][0] != "]":
+                if toks[j][0] == "STR":
+                    precache_paths.append(toks[j][1])
+                j += 1
+
+    return cache_name, precache_paths
+
+
+def extract_js_object_literal_booleans(toks: list[tuple[str, str]], var_name: str) -> dict[str, bool]:
+    """Extract top-level boolean properties from `const/let/var <var_name> = { ... }`."""
+    props: dict[str, bool] = {}
+    n = len(toks)
+    for idx in range(n - 3):
+        if (
+            toks[idx][0] == "ID"
+            and toks[idx][1] in ("const", "let", "var")
+            and toks[idx + 1] == ("ID", var_name)
+            and toks[idx + 2] == ("OP", "=")
+            and toks[idx + 3][0] == "{"
+        ):
+            j = idx + 4
+            depth = 1
+            while j < n and depth > 0:
+                kind, val = toks[j]
+                if kind in ("{", "[", "("):
+                    depth += 1
+                elif kind in ("}", "]", ")"):
+                    depth -= 1
+                elif (
+                    depth == 1
+                    and kind in ("ID", "STR")
+                    and j + 2 < n
+                    and toks[j + 1][0] == ":"
+                    and toks[j + 2][0] == "ID"
+                    and toks[j + 2][1] in ("true", "false")
+                ):
+                    props[val] = toks[j + 2][1] == "true"
+                j += 1
+            break
+    return props
+
+
+def has_js_bool_binding(toks: list[tuple[str, str]], key: str, expected: bool) -> bool:
+    """Return True if JS tokens bind `key` via `:` or `=` to boolean literal `expected`."""
+    target = "true" if expected else "false"
+    for idx in range(len(toks) - 2):
+        if (
+            toks[idx][0] in ("ID", "STR")
+            and toks[idx][1] == key
+            and toks[idx + 1] in ((":", ":"), ("OP", "="))
+            and toks[idx + 2] == ("ID", target)
+        ):
+            return True
+    return False
+
+
+def has_js_call(toks: list[tuple[str, str]], fn_name: str) -> bool:
+    """Return True if JS tokens invoke `fn_name(...)`."""
+    return any(
+        toks[idx] == ("ID", fn_name) and toks[idx + 1] == ("(", "(")
+        for idx in range(len(toks) - 1)
+    )
+
+
 class ShellHTMLParser(HTMLParser):
-    """Collect element IDs, data-route attributes, and module script tags from index.html."""
+    """Collect element IDs, attributes by ID, data-route attributes, and module script tags."""
 
     def __init__(self) -> None:
         super().__init__()
         self.ids: set[str] = set()
+        self.attrs_by_id: dict[str, dict[str, str | None]] = {}
         self.routes: list[str] = []
         self.module_scripts: list[str] = []
 
@@ -396,6 +501,7 @@ class ShellHTMLParser(HTMLParser):
         attr_map = dict(attrs)
         if "id" in attr_map and attr_map["id"]:
             self.ids.add(attr_map["id"])
+            self.attrs_by_id[attr_map["id"]] = attr_map
         if "data-route" in attr_map and attr_map["data-route"]:
             self.routes.append(attr_map["data-route"])
         if tag == "script" and attr_map.get("type") == "module" and attr_map.get("src"):
@@ -425,6 +531,7 @@ class TestProjectStructureAndAssets(unittest.TestCase):
         "public/js/cloud-sync.js",
         "public/js/audio.js",
         "public/js/conjugator.js",
+        "public/js/phrase-aligner.js",
         "public/js/data/curriculum-track1.js",
         "public/js/data/curriculum-track2.js",
         "public/js/data/kana-kanji.js",
@@ -432,6 +539,7 @@ class TestProjectStructureAndAssets(unittest.TestCase):
         "public/js/data/natural-japanese.js",
         "public/js/data/readings.js",
         "public/js/data/roleplay.js",
+        "public/js/data/sensei-segments.js",
         "public/js/views/roadmap.js",
         "public/js/views/reader.js",
         "public/js/views/flashcards.js",
@@ -499,16 +607,7 @@ class TestProjectStructureAndAssets(unittest.TestCase):
 
     def test_service_worker_precache_assets_exist(self) -> None:
         sw_text = (PUBLIC_DIR / "sw.js").read_text(encoding="utf-8")
-        toks = lex_js(sw_text)
-        precache_paths: list[str] = []
-        for idx in range(len(toks) - 3):
-            if toks[idx] == ("ID", "PRECACHE_ASSETS") and toks[idx + 1] == ("OP", "=") and toks[idx + 2][0] == "[":
-                j = idx + 3
-                while j < len(toks) and toks[j][0] != "]":
-                    if toks[j][0] == "STR":
-                        precache_paths.append(toks[j][1])
-                    j += 1
-                break
+        _, precache_paths = parse_sw_precache_config(sw_text)
 
         self.assertGreater(len(precache_paths), 0, "Could not extract PRECACHE_ASSETS from sw.js")
         slash_paths = [p for p in precache_paths if p.startswith("/")]
@@ -673,6 +772,96 @@ class TestESModulesAndDOMIntegrity(unittest.TestCase):
             with self.subTest(dom_id=dom_id):
                 self.assertIn(dom_id, parser.ids, f"DOM id {dom_id!r} missing from public/tutor.html")
 
+    def test_sensei_defaults_and_writing_pad_enhancements(self) -> None:
+        sensei_targets = [
+            (JS_DIR / "views" / "chat.js", "chatState"),
+            (JS_DIR / "tutor.js", "tutorState"),
+        ]
+        for js_path, state_var in sensei_targets:
+            with self.subTest(file=str(js_path.relative_to(ROOT_DIR))):
+                text = js_path.read_text(encoding="utf-8")
+                imports, _ = parse_module_imports_exports(text)
+                aligner_imports = [
+                    names for spec, names in imports if spec.endswith("phrase-aligner.js")
+                ]
+                self.assertGreater(
+                    len(aligner_imports),
+                    0,
+                    f"{js_path.name} must import from phrase-aligner.js",
+                )
+                imported_symbols = {sym for names in aligner_imports for sym in names}
+                self.assertIn("renderAlignedMessageHtml", imported_symbols)
+                self.assertIn("bindAlignedHighlights", imported_symbols)
+
+                toks = lex_js(text, include_template_exprs=True)
+                self.assertTrue(
+                    has_js_call(toks, "renderAlignedMessageHtml"),
+                    f"{js_path.name} must invoke renderAlignedMessageHtml(...)",
+                )
+                self.assertTrue(
+                    has_js_call(toks, "bindAlignedHighlights"),
+                    f"{js_path.name} must invoke bindAlignedHighlights(...)",
+                )
+
+                state_bools = extract_js_object_literal_booleans(toks, state_var)
+                for prop, expected in (
+                    ("showRomaji", False),
+                    ("showTranslation", False),
+                    ("autoAdvance", True),
+                ):
+                    if prop in state_bools:
+                        self.assertIs(
+                            state_bools[prop],
+                            expected,
+                            f"{js_path.name} {state_var}.{prop} must default to {expected}",
+                        )
+                    self.assertTrue(
+                        has_js_bool_binding(toks, prop, expected),
+                        f"{js_path.name} must default {prop} to {str(expected).lower()}",
+                    )
+
+        tutor_html = (PUBLIC_DIR / "tutor.html").read_text(encoding="utf-8")
+        tutor_parser = ShellHTMLParser()
+        tutor_parser.feed(tutor_html)
+        self.assertIn("tutor-romaji", tutor_parser.attrs_by_id)
+        self.assertNotEqual(
+            tutor_parser.attrs_by_id["tutor-romaji"].get("aria-pressed"),
+            "true",
+            "public/tutor.html #tutor-romaji must not default to aria-pressed='true'",
+        )
+
+        writing_text = (JS_DIR / "views" / "writing.js").read_text(encoding="utf-8")
+        writing_toks = lex_js(writing_text)
+        writing_ids = {val for kind, val in writing_toks if kind == "ID"}
+        for symbol in ("inputMode", "padSize", "pencilDetected", "computeStrokeWidth"):
+            self.assertIn(symbol, writing_ids, f"writing.js missing symbol {symbol!r}")
+        self.assertTrue(
+            any(kind == "STR" and "pad-gauge-pill" in val for kind, val in writing_toks),
+            "writing.js must include 'pad-gauge-pill'",
+        )
+
+        css_text = (PUBLIC_DIR / "css" / "styles.css").read_text(encoding="utf-8")
+        css_no_comments = re.sub(r"/\*[\s\S]*?\*/", "", css_text)
+        for selector in (
+            ".canvas-stage--expanded",
+            ".sensei-romaji",
+            ".seg-span",
+            ".seg-inspect-bar",
+            ".sensei-reveal-bar",
+            ".auto-advance-banner",
+        ):
+            self.assertRegex(
+                css_no_comments,
+                re.escape(selector) + r"[^{}]*\{",
+                f"public/css/styles.css missing CSS definition for {selector}",
+            )
+
+        sw_text = (PUBLIC_DIR / "sw.js").read_text(encoding="utf-8")
+        cache_name, precache_paths = parse_sw_precache_config(sw_text)
+        self.assertEqual(cache_name, "kotoki-v2")
+        self.assertIn("/js/phrase-aligner.js", precache_paths)
+        self.assertIn("/js/data/sensei-segments.js", precache_paths)
+
 
 class TestDatasetsAndCopyrightSafety(unittest.TestCase):
     """Verify curriculum/kana/roleplay dataset counts and absence of prohibited references."""
@@ -790,6 +979,75 @@ class TestDatasetsAndCopyrightSafety(unittest.TestCase):
                 )
         self.assertGreater(files_checked, 0)
 
+    def test_sensei_segments_coverage_and_alignment_integrity(self) -> None:
+        segments_exports = parse_js_data_exports(JS_DIR / "data" / "sensei-segments.js")
+        segments_map = segments_exports["SENSEI_TURN_SEGMENTS"]
+        self.assertIsInstance(segments_map, dict)
+        self.assertGreater(len(segments_map), 0)
+
+        roleplay_scenarios = parse_js_data_exports(JS_DIR / "data" / "roleplay.js")[
+            "ROLEPLAY_SCENARIOS"
+        ]
+        local_scenarios = parse_js_data_exports(JS_DIR / "data" / "natural-japanese.js")[
+            "LOCAL_CONVERSATION_SCENARIOS"
+        ]
+
+        bot_turns: list[str] = []
+        for scenario in [*roleplay_scenarios, *local_scenarios]:
+            for turn in scenario["turns"]:
+                stripped_jp = strip_furigana(turn["botJp"]).strip()
+                self.assertTrue(stripped_jp, f"Empty stripped botJp in scenario {scenario.get('id')}")
+                bot_turns.append(stripped_jp)
+
+        self.assertEqual(len(bot_turns), 56)
+        for turn_key in bot_turns:
+            with self.subTest(turn=turn_key):
+                self.assertIn(
+                    turn_key,
+                    segments_map,
+                    f"Missing SENSEI_TURN_SEGMENTS entry for turn: {turn_key}",
+                )
+
+        for entry_key, entry in segments_map.items():
+            with self.subTest(entry=entry_key):
+                self.assertIsInstance(entry, dict)
+                segments = entry.get("segments")
+                self.assertIsInstance(segments, list)
+                self.assertGreater(len(segments), 0)
+
+                for idx, seg in enumerate(segments):
+                    self.assertIsInstance(seg, dict)
+                    seg_id = seg.get("id")
+                    self.assertIsInstance(seg_id, int)
+                    self.assertNotIsInstance(seg_id, bool)
+                    self.assertEqual(seg_id, idx)
+                    for field in ("jp", "romaji", "en"):
+                        val = seg.get(field)
+                        self.assertIsInstance(val, str)
+                        self.assertTrue(
+                            val.strip(),
+                            f"Segment {idx} field {field!r} must be non-empty in {entry_key}",
+                        )
+
+                reconstructed = "".join(strip_furigana(seg["jp"]) for seg in segments).strip()
+                self.assertEqual(reconstructed, entry_key)
+
+                en_order = entry.get("enOrder")
+                self.assertIsInstance(en_order, list)
+                self.assertGreater(len(en_order), 0)
+                for item in en_order:
+                    self.assertIsInstance(item, dict)
+                    self.assertIn("text", item)
+                    self.assertIsInstance(item["text"], str)
+                    self.assertGreater(len(item["text"]), 0)
+                    self.assertIn("seg", item)
+                    seg_ref = item["seg"]
+                    if seg_ref is not None:
+                        self.assertIsInstance(seg_ref, int)
+                        self.assertNotIsInstance(seg_ref, bool)
+                        self.assertGreaterEqual(seg_ref, 0)
+                        self.assertLess(seg_ref, len(segments))
+
 
 class TestHttpServerAndMimeTypes(unittest.TestCase):
     """Spin up server.py on an ephemeral localhost port and verify HTTP status, Cache-Control, and MIME types."""
@@ -807,9 +1065,11 @@ class TestHttpServerAndMimeTypes(unittest.TestCase):
                 ("/js/app.js", "application/javascript"),
                 ("/js/tutor.js", "application/javascript"),
                 ("/js/cloud-sync.js", "application/javascript"),
+                ("/js/phrase-aligner.js", "application/javascript"),
                 ("/js/data/script-courses.js", "application/javascript"),
                 ("/js/data/natural-japanese.js", "application/javascript"),
                 ("/js/data/readings.js", "application/javascript"),
+                ("/js/data/sensei-segments.js", "application/javascript"),
                 ("/js/views/roadmap.js", "application/javascript"),
                 ("/js/views/reader.js", "application/javascript"),
                 ("/css/styles.css", "text/css"),

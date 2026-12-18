@@ -1,4 +1,4 @@
-const CACHE_NAME = "kotoki-v1";
+const CACHE_NAME = "kotoki-v2";
 
 const PRECACHE_ASSETS = [
   "/",
@@ -15,6 +15,7 @@ const PRECACHE_ASSETS = [
   "/js/cloud-sync.js",
   "/js/audio.js",
   "/js/conjugator.js",
+  "/js/phrase-aligner.js",
   "/js/data/curriculum-track1.js",
   "/js/data/curriculum-track2.js",
   "/js/data/kana-kanji.js",
@@ -22,6 +23,7 @@ const PRECACHE_ASSETS = [
   "/js/data/natural-japanese.js",
   "/js/data/readings.js",
   "/js/data/roleplay.js",
+  "/js/data/sensei-segments.js",
   "/js/views/roadmap.js",
   "/js/views/reader.js",
   "/js/views/flashcards.js",
