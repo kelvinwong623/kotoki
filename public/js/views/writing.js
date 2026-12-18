@@ -32,6 +32,10 @@ const viewState = {
   showGuide: true,
   showDakuten: false,
   inkColor: INK_SWATCHES[0].color,
+  inputMode: "auto", // "auto" | "pencil" | "finger"
+  padSize: "auto", // "auto" | "expanded"
+  pencilDetected: false,
+  lastPointerType: null,
   practicedKeys: new Set(),
   quiz: {
     script: "hiragana", // "hiragana" | "katakana" | "both"
@@ -140,19 +144,92 @@ function createKanaQuizQuestion() {
   };
 }
 
-function computeStrokeWidth(e) {
-  if (e.pointerType === "pen" && typeof e.pressure === "number" && e.pressure > 0) {
-    return Math.max(2.5, Math.min(16, 2.5 + e.pressure * 12));
-  }
+function computeStrokeWidth(
+  e,
+  logicalWidth = 420,
+  inputMode = viewState.inputMode,
+  velocity = 0
+) {
+  const scale = Math.max(0.75, Math.min(1.5, (logicalWidth || 420) / 420));
+  const pointerType = e?.pointerType || "mouse";
+  const rawPressure =
+    typeof e?.pressure === "number" && Number.isFinite(e.pressure) ? e.pressure : 0;
+  const hasMeaningfulPressure = rawPressure > 0 && rawPressure !== 0.5;
+  const speed = Math.max(0, Math.min(3.5, Number.isFinite(velocity) ? velocity : 0));
+
   if (
-    e.pointerType === "touch" &&
-    typeof e.pressure === "number" &&
-    e.pressure > 0 &&
-    e.pressure !== 0.5
+    pointerType === "pen" ||
+    (inputMode === "pencil" && rawPressure > 0 && pointerType !== "mouse")
   ) {
-    return Math.max(4, Math.min(13, 4 + e.pressure * 7.5));
+    if (pointerType === "pen") {
+      viewState.pencilDetected = true;
+    }
+    const pressure = rawPressure > 0 ? rawPressure : 0.45;
+    const tiltMag = Math.min(1, Math.hypot(e?.tiltX || 0, e?.tiltY || 0) / 90);
+    const tiltFactor = 1 + tiltMag * 0.16;
+    const base = 2.6 + Math.pow(pressure, 0.85) * 11.5;
+    return Math.max(2.2 * scale, Math.min(18 * scale, base * tiltFactor * scale));
   }
-  return 7;
+
+  if (pointerType === "touch" || inputMode === "finger") {
+    const taper = 1 - Math.min(1, speed / 2.2) * 0.75;
+    let base = 5.5 + taper * 6.5;
+    if (hasMeaningfulPressure) {
+      base = 5.5 + Math.pow(rawPressure, 0.85) * 6.5;
+    }
+    return Math.max(5.5, Math.min(12.5, base)) * scale;
+  }
+
+  const mouseTaper = 1 - Math.min(1, speed / 2.2) * 0.8;
+  const mouseBase = 4.5 + mouseTaper * 6.2;
+  return Math.max(4.5, Math.min(11.0, mouseBase)) * scale;
+}
+
+function detectDeviceLabel() {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+  const hasTouch =
+    typeof navigator !== "undefined" &&
+    (navigator.maxTouchPoints > 0 ||
+      Boolean(
+        typeof window !== "undefined" &&
+          window.matchMedia?.("(any-pointer: coarse)")?.matches
+      ));
+  const isCoarsePrimary =
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
+
+  if (vw <= 640) return "Phone";
+  if (isCoarsePrimary || (hasTouch && vw <= 1366) || viewState.pencilDetected || vw <= 1080) {
+    return "iPad / Tablet";
+  }
+  return "Desktop";
+}
+
+function formatPadGaugeText(widthPx, acceptedPointerType = null) {
+  const px = Math.max(1, Math.round(widthPx || 360));
+  const device = detectDeviceLabel();
+  const pointer = acceptedPointerType || viewState.lastPointerType;
+
+  let inputLabel;
+  if (viewState.inputMode === "pencil") {
+    inputLabel = "✏️ Pencil";
+  } else if (viewState.inputMode === "finger") {
+    inputLabel = "👆 Finger";
+  } else if (pointer === "pen" || (!pointer && viewState.pencilDetected)) {
+    inputLabel = "✏️ Pencil";
+  } else if (pointer === "touch") {
+    inputLabel = "👆 Finger";
+  } else if (pointer === "mouse") {
+    inputLabel = "🖱 Mouse";
+  } else if (device === "Phone") {
+    inputLabel = "👆 Finger";
+  } else if (device === "iPad / Tablet") {
+    inputLabel = "✏️ Pencil";
+  } else {
+    inputLabel = "🖱 Mouse";
+  }
+
+  return `${inputLabel} · ${px}px (${device})`;
 }
 
 export function renderWriting(container, ctx = {}) {
@@ -160,6 +237,7 @@ export function renderWriting(container, ctx = {}) {
 
   const showToast = getToastFn(ctx);
   let activeObserver = null;
+  let activeResizeCleanup = null;
   let strokes = [];
   let isDrawing = false;
   let activePointerId = null;
@@ -168,6 +246,10 @@ export function renderWriting(container, ctx = {}) {
     if (activeObserver) {
       activeObserver.disconnect();
       activeObserver = null;
+    }
+    if (activeResizeCleanup) {
+      activeResizeCleanup();
+      activeResizeCleanup = null;
     }
   }
 
@@ -250,7 +332,7 @@ export function renderWriting(container, ctx = {}) {
 
     // ---------------- Left / Top Character Picker Panel ----------------
     const pickerCol = document.createElement("section");
-    pickerCol.className = "card stack";
+    pickerCol.className = "card stack writing-picker-col";
     pickerCol.setAttribute("aria-label", "Character selector");
 
     const pickerHeader = document.createElement("div");
@@ -387,7 +469,7 @@ export function renderWriting(container, ctx = {}) {
 
     // ---------------- Right / Main Studio Panel ----------------
     const mainCol = document.createElement("section");
-    mainCol.className = "stack";
+    mainCol.className = "stack writing-main-col";
     mainCol.setAttribute("aria-label", "Writing canvas studio");
 
     // 1) Character Header Card
@@ -559,9 +641,60 @@ export function renderWriting(container, ctx = {}) {
     toolbar.appendChild(swatchGroup);
     padCard.appendChild(toolbar);
 
+    // Input Mode, Expand Toggle & Live Pad Gauge Row
+    const padControlsRow = document.createElement("div");
+    padControlsRow.className = "pad-controls-row";
+
+    const inputModeGroup = document.createElement("div");
+    inputModeGroup.className = "pad-input-group";
+    inputModeGroup.setAttribute("role", "group");
+    inputModeGroup.setAttribute("aria-label", "Writing input mode");
+
+    const inputModes = [
+      { key: "auto", label: "Auto" },
+      { key: "pencil", label: "✏️ Pencil Only" },
+      { key: "finger", label: "👆 Finger" },
+    ];
+    const inputModeButtons = [];
+    let palmHintShown = false;
+
+    for (const mode of inputModes) {
+      const mBtn = document.createElement("button");
+      mBtn.type = "button";
+      mBtn.className = `pill-btn${viewState.inputMode === mode.key ? " active" : ""}`;
+      mBtn.dataset.inputMode = mode.key;
+      mBtn.setAttribute("aria-pressed", String(viewState.inputMode === mode.key));
+      mBtn.textContent = mode.label;
+      inputModeButtons.push(mBtn);
+      inputModeGroup.appendChild(mBtn);
+    }
+
+    const padSizeGroup = document.createElement("div");
+    padSizeGroup.className = "pad-size-group";
+
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.id = "btn-pad-expand";
+    expandBtn.className = `pill-btn${viewState.padSize === "expanded" ? " active" : ""}`;
+    expandBtn.setAttribute("aria-pressed", String(viewState.padSize === "expanded"));
+    expandBtn.textContent = viewState.padSize === "expanded" ? "Fit" : "⛶ Expand";
+
+    const padGauge = document.createElement("span");
+    padGauge.className = "badge badge-primary pad-gauge-pill";
+    const initialGuessW =
+      typeof window !== "undefined" && window.innerWidth <= 640 ? 340 : 520;
+    padGauge.textContent = formatPadGaugeText(initialGuessW);
+
+    padSizeGroup.appendChild(expandBtn);
+    padSizeGroup.appendChild(padGauge);
+
+    padControlsRow.appendChild(inputModeGroup);
+    padControlsRow.appendChild(padSizeGroup);
+    padCard.appendChild(padControlsRow);
+
     // Canvas Stage
     const stage = document.createElement("div");
-    stage.className = "canvas-stage";
+    stage.className = `canvas-stage${viewState.padSize === "expanded" ? " canvas-stage--expanded" : ""}`;
     // Keep authentic warm washi sheet contrast in both light & dark themes for Sumi Black / Vermilion / Indigo inks
     stage.style.background = "#FFFDF9";
     stage.style.borderColor = "var(--border)";
@@ -698,6 +831,27 @@ export function renderWriting(container, ctx = {}) {
     const ctx2d = canvas.getContext("2d");
     let logicalWidth = 360;
     let logicalHeight = 360;
+    let lastAcceptedPointer = viewState.lastPointerType;
+    let lastSample = null;
+
+    function updatePadGauge(widthPx = logicalWidth) {
+      padGauge.textContent = formatPadGaugeText(widthPx, lastAcceptedPointer);
+    }
+
+    for (const mBtn of inputModeButtons) {
+      mBtn.addEventListener("click", () => {
+        const nextMode = mBtn.dataset.inputMode;
+        if (!nextMode || viewState.inputMode === nextMode) return;
+        viewState.inputMode = nextMode;
+        palmHintShown = false;
+        for (const btn of inputModeButtons) {
+          const isMatch = btn.dataset.inputMode === nextMode;
+          btn.classList.toggle("active", isMatch);
+          btn.setAttribute("aria-pressed", String(isMatch));
+        }
+        updatePadGauge(logicalWidth);
+      });
+    }
 
     function updateStrokeButtons() {
       const empty = strokes.length === 0;
@@ -720,7 +874,7 @@ export function renderWriting(container, ctx = {}) {
       const pts = stroke.points.map((p) => ({
         x: p.nx * logicalWidth,
         y: p.ny * logicalHeight,
-        w: p.w,
+        w: typeof p.nw === "number" ? p.nw * logicalWidth : p.w,
       }));
 
       if (pts.length === 1) {
@@ -791,6 +945,8 @@ export function renderWriting(container, ctx = {}) {
       const targetW = Math.round(w * dpr);
       const targetH = Math.round(h * dpr);
 
+      watermark.style.fontSize = `${Math.round(w * 0.72)}px`;
+
       if (
         canvas.width !== targetW ||
         canvas.height !== targetH ||
@@ -806,7 +962,21 @@ export function renderWriting(container, ctx = {}) {
         }
         redrawAll();
       }
+      updatePadGauge(w);
     }
+
+    expandBtn.addEventListener("click", () => {
+      viewState.padSize = viewState.padSize === "expanded" ? "auto" : "expanded";
+      const isExpanded = viewState.padSize === "expanded";
+      expandBtn.classList.toggle("active", isExpanded);
+      expandBtn.setAttribute("aria-pressed", String(isExpanded));
+      expandBtn.textContent = isExpanded ? "Fit" : "⛶ Expand";
+      stage.classList.toggle("canvas-stage--expanded", isExpanded);
+      resizeCanvas();
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => resizeCanvas());
+      }
+    });
 
     function initCanvasSizing() {
       resizeCanvas();
@@ -817,26 +987,62 @@ export function renderWriting(container, ctx = {}) {
         activeObserver = new ResizeObserver(() => resizeCanvas());
         activeObserver.observe(stage);
       }
+      if (typeof window !== "undefined") {
+        const onWindowResize = () => resizeCanvas();
+        window.addEventListener("resize", onWindowResize);
+        activeResizeCleanup = () => window.removeEventListener("resize", onWindowResize);
+      }
     }
 
-    function getNormalizedPoint(event) {
+    function getNormalizedPoint(event, velocity = 0, prevWidth = null) {
       const rect = canvas.getBoundingClientRect();
       const w = rect.width || logicalWidth || 360;
       const h = rect.height || logicalHeight || 360;
       const x = Math.max(0, Math.min(w, event.clientX - rect.left));
       const y = Math.max(0, Math.min(h, event.clientY - rect.top));
+      const rawWidth = computeStrokeWidth(event, w, viewState.inputMode, velocity);
+      const widthPx =
+        typeof prevWidth === "number" && Number.isFinite(prevWidth)
+          ? prevWidth * 0.45 + rawWidth * 0.55
+          : rawWidth;
       return {
         nx: x / w,
         ny: y / h,
-        w: computeStrokeWidth(event),
+        w: widthPx,
+        nw: widthPx / Math.max(1, w),
       };
     }
 
     canvas.addEventListener("pointerdown", (e) => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
+
+      const pointerType = e.pointerType || "mouse";
+      viewState.lastPointerType = pointerType;
+      if (pointerType === "pen") {
+        viewState.pencilDetected = true;
+      }
+
+      if (pointerType === "touch" && viewState.inputMode === "pencil") {
+        if (!palmHintShown) {
+          palmHintShown = true;
+          showToast("Pencil Only mode active — palm & finger touches ignored", "info");
+        }
+        return;
+      }
+
+      if (
+        pointerType === "touch" &&
+        viewState.inputMode === "auto" &&
+        viewState.pencilDetected &&
+        ((e.width && e.width > 28) || (e.height && e.height > 28))
+      ) {
+        return;
+      }
+
       if (activePointerId !== null) return;
       e.preventDefault();
 
+      lastAcceptedPointer = pointerType;
       resizeCanvas();
       activePointerId = e.pointerId;
       isDrawing = true;
@@ -846,13 +1052,22 @@ export function renderWriting(container, ctx = {}) {
         // Ignore if capture is unsupported in synthetic contexts
       }
 
-      const pt = getNormalizedPoint(e);
+      const pt = getNormalizedPoint(e, 0, null);
       const stroke = {
         color: viewState.inkColor,
         points: [pt],
       };
       strokes.push(stroke);
-      drawDot(pt.nx * logicalWidth, pt.ny * logicalHeight, pt.w, stroke.color);
+      lastSample = {
+        x: pt.nx * logicalWidth,
+        y: pt.ny * logicalHeight,
+        t:
+          typeof e.timeStamp === "number" && e.timeStamp > 0
+            ? e.timeStamp
+            : performance.now(),
+        w: pt.nw * logicalWidth,
+      };
+      drawDot(lastSample.x, lastSample.y, pt.nw * logicalWidth, stroke.color);
       updateStrokeButtons();
     });
 
@@ -868,16 +1083,45 @@ export function renderWriting(container, ctx = {}) {
           ? e.getCoalescedEvents()
           : [e];
       const batch = events && events.length > 0 ? events : [e];
+      const rect = canvas.getBoundingClientRect();
+      const cw = rect.width || logicalWidth || 360;
+      const ch = rect.height || logicalHeight || 360;
 
       for (const sample of batch) {
-        const pt = getNormalizedPoint(sample);
+        const sx = Math.max(0, Math.min(cw, sample.clientX - rect.left));
+        const sy = Math.max(0, Math.min(ch, sample.clientY - rect.top));
+        const st =
+          typeof sample.timeStamp === "number" && sample.timeStamp > 0
+            ? sample.timeStamp
+            : performance.now();
+
         const pts = currentStroke.points;
         const lastPt = pts[pts.length - 1];
-        const dx = (pt.nx - lastPt.nx) * logicalWidth;
-        const dy = (pt.ny - lastPt.ny) * logicalHeight;
+        const dx = sx - lastPt.nx * logicalWidth;
+        const dy = sy - lastPt.ny * logicalHeight;
         if (dx * dx + dy * dy < 0.75) continue;
 
+        let velocity = 0;
+        if (lastSample) {
+          const dt = Math.max(1, st - lastSample.t);
+          const dist = Math.hypot(sx - lastSample.x, sy - lastSample.y);
+          velocity = dist / dt;
+        }
+
+        const pt = getNormalizedPoint(
+          sample,
+          velocity,
+          lastSample ? lastSample.w : null
+        );
         pts.push(pt);
+        const drawWidth = pt.nw * logicalWidth;
+        lastSample = {
+          x: pt.nx * logicalWidth,
+          y: pt.ny * logicalHeight,
+          t: st,
+          w: drawWidth,
+        };
+
         if (ctx2d) {
           const prev2 = pts.length >= 3 ? pts[pts.length - 3] : lastPt;
           const prevMidX = ((prev2.nx + lastPt.nx) * 0.5) * logicalWidth;
@@ -887,7 +1131,7 @@ export function renderWriting(container, ctx = {}) {
 
           ctx2d.save();
           ctx2d.strokeStyle = currentStroke.color;
-          ctx2d.lineWidth = pt.w;
+          ctx2d.lineWidth = drawWidth;
           ctx2d.lineCap = "round";
           ctx2d.lineJoin = "round";
           ctx2d.beginPath();
@@ -911,9 +1155,10 @@ export function renderWriting(container, ctx = {}) {
         const pts = currentStroke.points;
         const prev = pts[pts.length - 2];
         const last = pts[pts.length - 1];
+        const lastWidth = typeof last.nw === "number" ? last.nw * logicalWidth : last.w;
         ctx2d.save();
         ctx2d.strokeStyle = currentStroke.color;
-        ctx2d.lineWidth = last.w;
+        ctx2d.lineWidth = lastWidth;
         ctx2d.lineCap = "round";
         ctx2d.lineJoin = "round";
         ctx2d.beginPath();
@@ -927,6 +1172,7 @@ export function renderWriting(container, ctx = {}) {
       }
       isDrawing = false;
       activePointerId = null;
+      lastSample = null;
       try {
         if (canvas.hasPointerCapture?.(e.pointerId)) {
           canvas.releasePointerCapture(e.pointerId);
